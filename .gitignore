@@ -5,3 +5,6 @@ coverage/
 .env.*
 *.log
 .DS_Store
+
+# Hook dist is committed so plugins run without a build (ADR 0012)
+!plugins/*/hooks/dist/

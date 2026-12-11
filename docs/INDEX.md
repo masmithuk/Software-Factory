@@ -16,4 +16,6 @@ Read this, then open only what your ticket names.
 | [design.md §11](design.md#11-cost-control) | Cost and context discipline | Anything that spends tokens |
 | [design.md §12–13](design.md#12-repository-layout) | Repo layout, releasing | Adding folders, versioning |
 | [design.md §14](design.md#14-v1-definition-of-done) | v1 done criteria | Evals, acceptance |
-| [decisions/](decisions/) | ADRs 0001–0010, one decision each | Ticket names a specific ADR |
+| [decisions/](decisions/) | ADRs 0001–0012, one decision each | Ticket names a specific ADR |
+| [ADR 0011](decisions/0011-interim-tier-and-protected-paths.md) | Where hooks get protected paths and the work-item tier | Hooks, tiering (#7), config (#2) |
+| [ADR 0012](decisions/0012-hooks-ship-compiled-js.md) | Hooks ship as committed compiled JS | Changing any hook code |

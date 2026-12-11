@@ -1,0 +1,161 @@
+// Deterministic risk tiering (design §6, ADR 0005).
+// Path rules set a base tier; any bump signals raise it by one tier (capped at high).
+// An LLM may suggest raising the tier. It can never lower it.
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { FactoryConfig } from "./config.js";
+import type { RiskReason, RiskResult, RiskTier, WorkItemId } from "./contracts.js";
+import { matchesGlob } from "./glob.js";
+
+export const TIERS = ["low", "medium", "high"] as const satisfies readonly RiskTier[];
+
+/** Written only by the orchestrator; read by the protected-paths hook (ADR 0011). */
+export const WORK_ITEM_FILE = ".factory/state/work-item.json";
+
+export interface ChangedFile {
+  /** Repository-relative POSIX path, no leading slash. */
+  path: string;
+  /** Lines added plus lines removed. */
+  changed_lines?: number;
+}
+
+export interface SecuritySensitiveUse {
+  path: string;
+  /** What was used, e.g. `crypto.createCipheriv`. */
+  api: string;
+}
+
+export interface RiskInput {
+  work_item: WorkItemId;
+  files: ChangedFile[];
+  /** Total changed lines; defaults to the sum of `files[].changed_lines`. */
+  changed_lines?: number;
+  /** Package names added to a manifest by this change. */
+  added_dependencies?: string[];
+  /** Migration files added by this change. Paths inside a `migrations/` folder are also detected. */
+  migrations?: string[];
+  /** Security-sensitive API uses found by a deterministic scan. */
+  security_sensitive_apis?: SecuritySensitiveUse[];
+  /** An LLM's suggested tier. Applied only if higher than the computed tier. */
+  llm_suggestion?: { tier: RiskTier; reason: string };
+}
+
+const rank = (t: RiskTier) => TIERS.indexOf(t);
+const maxTier = (a: RiskTier, b: RiskTier): RiskTier => (rank(a) >= rank(b) ? a : b);
+const bumpOnce = (t: RiskTier): RiskTier => TIERS[Math.min(rank(t) + 1, TIERS.length - 1)]!;
+const MIGRATION_DIR = /(^|\/)migrations\//;
+
+/** Tier for one path: any high rule wins, then any low rule, else medium. */
+export function pathTier(
+  path: string,
+  rules: FactoryConfig["risk"]["paths"],
+): { tier: RiskTier; glob?: string } {
+  const high = rules.high.find((g) => matchesGlob(path, g));
+  if (high) return { tier: "high", glob: high };
+  const low = rules.low.find((g) => matchesGlob(path, g));
+  if (low) return { tier: "low", glob: low };
+  return { tier: "medium" };
+}
+
+export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult {
+  const { paths, bump } = config.risk;
+  const reasons: RiskReason[] = [];
+
+  // 1. Base tier from path rules, grouped so each rule gives one reason.
+  const byRule = new Map<string, { tier: RiskTier; paths: string[] }>();
+  const unknown: string[] = [];
+  const highPaths: string[] = [];
+  for (const f of input.files) {
+    const { tier, glob } = pathTier(f.path, paths);
+    if (tier === "high") highPaths.push(f.path);
+    if (glob === undefined) {
+      unknown.push(f.path);
+      continue;
+    }
+    const key = `${tier}\u0000${glob}`;
+    const entry = byRule.get(key) ?? { tier, paths: [] };
+    entry.paths.push(f.path);
+    byRule.set(key, entry);
+  }
+
+  let base: RiskTier = "low";
+  for (const [key, { tier, paths: ps }] of byRule) {
+    base = maxTier(base, tier);
+    reasons.push({ kind: "path-rule", detail: `${tier}: matches ${key.split("\u0000")[1]}`, paths: ps });
+  }
+  // No files at all is unknown, so it gets medium too.
+  if (unknown.length > 0 || input.files.length === 0) {
+    base = maxTier(base, "medium");
+    reasons.push({
+      kind: "unknown-path-default",
+      detail: "medium: no path rule matched",
+      ...(unknown.length > 0 ? { paths: unknown } : {}),
+    });
+  }
+
+  // 2. Bump signals. Any number of them raises the tier by one, capped at high.
+  const changedLines =
+    input.changed_lines ?? input.files.reduce((sum, f) => sum + (f.changed_lines ?? 0), 0);
+  const signals: RiskReason[] = [];
+  if (changedLines > bump.max_changed_lines) {
+    signals.push({ kind: "large-change", detail: `${changedLines} changed lines > ${bump.max_changed_lines}` });
+  }
+  if (highPaths.length >= bump.high_paths_threshold) {
+    signals.push({
+      kind: "multiple-high-risk-paths",
+      detail: `${highPaths.length} high-risk paths >= ${bump.high_paths_threshold}`,
+      paths: highPaths,
+    });
+  }
+  const deps = input.added_dependencies ?? [];
+  if (bump.new_dependency && deps.length > 0) {
+    signals.push({ kind: "adds-dependency", detail: `adds ${deps.join(", ")}` });
+  }
+  const migrations = [
+    ...new Set([...(input.migrations ?? []), ...input.files.map((f) => f.path).filter((p) => MIGRATION_DIR.test(p))]),
+  ];
+  if (bump.migration && migrations.length > 0) {
+    signals.push({ kind: "contains-migration", detail: `${migrations.length} migration file(s)`, paths: migrations });
+  }
+  const sensitive = input.security_sensitive_apis ?? [];
+  if (sensitive.length > 0) {
+    signals.push({
+      kind: "security-sensitive-api",
+      detail: `uses ${[...new Set(sensitive.map((s) => s.api))].join(", ")}`,
+      paths: [...new Set(sensitive.map((s) => s.path))],
+    });
+  }
+
+  let tier = base;
+  if (signals.length > 0) {
+    const bumped = bumpOnce(base);
+    for (const s of signals) {
+      reasons.push({ ...s, detail: `${s.detail}; ${bumped === base ? "already high" : `bumps ${base} -> ${bumped}`}` });
+    }
+    tier = bumped;
+  }
+
+  // 3. LLM suggestion: may raise, never lower.
+  const llm = input.llm_suggestion;
+  if (llm) {
+    const raised = rank(llm.tier) > rank(tier);
+    reasons.push({
+      kind: "llm-raise",
+      detail: raised
+        ? `raised ${tier} -> ${llm.tier}: ${llm.reason}`
+        : `ignored suggestion of ${llm.tier} (not higher than ${tier}): ${llm.reason}`,
+    });
+    if (raised) tier = llm.tier;
+  }
+
+  return { work_item: input.work_item, tier, base_tier: base, reasons, changed_lines: changedLines };
+}
+
+/** Records the work item's tier for the protected-paths hook (ADR 0011). Orchestrator only. */
+export async function writeWorkItemTier(repoRoot: string, tier: RiskTier): Promise<string> {
+  if (!TIERS.includes(tier)) throw new Error(`invalid risk tier: ${String(tier)}`);
+  const file = join(repoRoot, WORK_ITEM_FILE);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, `${JSON.stringify({ tier })}\n`, "utf8");
+  return file;
+}

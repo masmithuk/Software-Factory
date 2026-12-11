@@ -1,9 +1,9 @@
 # 0011. Where hooks get protected paths and the work-item tier
 
-Date: 2026-12-11 · Status: Accepted (tier source is interim until #7)
+Date: 2026-12-11 · Status: Accepted (tier source updated by #7)
 
 ## Context
-The protected-paths hook (#6) must know which paths are protected and the current work item's risk tier. The config schema (#2) exists and rejects unknown keys. Risk tiering (#7) is not built yet.
+The protected-paths hook (#6) must know which paths are protected and the current work item's risk tier. The config schema (#2) exists and rejects unknown keys. Risk tiering (#7) computes the tier (`orchestrator/src/risk.ts`).
 
 ## Decision
 - **Protected paths** = built-in defaults (in `plugins/factory-core/hooks/core-safety/src/protected-paths.ts`), then the repo's **high-risk paths**, `risk.paths.high` in `.factory/config.yml`. No new config key.
@@ -12,11 +12,11 @@ The protected-paths hook (#6) must know which paths are protected and the curren
   - **never** (agents may not edit at any tier): `.factory/data-clearance.yml`, `.factory/state/**`
   - **high**: `.factory/**`, `.github/**`, `**/CODEOWNERS`, `.claude-plugin/**`, `plugins/*/hooks/**`, and every `risk.paths.high` glob
 - Config can only add protected paths. It cannot remove the built-in ones.
-- **Current tier** is read from `.factory/state/work-item.json` (`{ "tier": "low" | "medium" | "high" }`), written only by the orchestrator.
+- **Current tier** is read from `.factory/state/work-item.json` (`{ "tier": "low" | "medium" | "high" }`), written only by the orchestrator via `writeWorkItemTier()` in `orchestrator/src/risk.ts`, from `computeRisk()` (design §6).
 - **Fail safe:** a missing, unreadable or invalid tier counts as **low**.
 
 ## Consequences
 - An agent on a low or medium work item cannot touch high-risk code. It must stop and escalate, or the orchestrator must re-tier the item to high (with owner sign-off, design §6).
-- Until #7 writes the tier, protected and high-risk paths are effectively read-only to agents. This is intended.
+- Until the orchestrator writes a tier for a work item, protected and high-risk paths are effectively read-only to agents. This is intended.
 - The hook reads `risk.paths.high` with a small built-in parser (block or inline lists), because hooks have no runtime dependencies (ADR 0012). If #2's schema changes shape, update the parser and its drift tests.
-- When #7 lands, the orchestrator writes the computed tier to the same file. Update this ADR then.
+- A test in `orchestrator/test/risk.test.ts` keeps the orchestrator's `WORK_ITEM_FILE` and `glob.ts` identical to the hook's copies.

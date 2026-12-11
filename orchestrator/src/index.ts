@@ -19,3 +19,4 @@ export * from "./checks.js";
 export * from "./escalation.js";
 export * from "./usage.js";
 export * from "./usage-args.js";
+export * from "./provenance.js";

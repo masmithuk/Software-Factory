@@ -1,0 +1,39 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`demo PR (Done when: demo PR body contains complete provenance) > has every design §10 provenance field filled in 1`] = `
+"Closes #18
+
+## Summary
+The basket total was missing the last item added. It now counts every item, so customers see the right price before checkout. Automated tests cover the fix and every check that ran passed.
+
+## What changed
+- Fixed the off-by-one loop in \`demo-app/src/basket.ts\`
+- Added a regression test in \`demo-app/test/basket.test.ts\`
+
+## Evidence
+- eslint: **pass**
+- tsc: **pass**
+- vitest: **pass**
+- npm-audit: **pass**
+- gitleaks: **pass**
+- axe: **skipped**
+- Reviewer findings: 0 blocking
+
+## Provenance
+| Field | Value |
+|---|---|
+| Ticket | #18 |
+| Requirement | Basket total must include every item the user adds |
+| Named owner | @demo-frontend-owner, @demo-test-owner |
+| Plan | #18 plan comment (approved by @demo-frontend-owner) |
+| Risk tier | medium |
+| Risk reasons | touches demo-app/src; changed lines under size bump |
+| Agents / models | implementer: sonnet; reviewer: sonnet; provenance summary: haiku |
+| Factory version | 0.1.0 |
+| Merge approver | @demo-frontend-owner |
+| ADRs | ADR 0009 |
+
+### Deferred items / tech debt
+- Basket rounding rules not yet covered by tests
+"
+`;

@@ -26,7 +26,7 @@ if (existsSync(join(pkgDir, "dist", "test"))) {
 }
 
 const mod = await import("@software-factory/orchestrator");
-for (const name of ["describe", "FACTORY_VERSION", "curate", "loadEntries", "planKnowledgePr", "readFingerprints"]) {
+for (const name of ["describe", "FACTORY_VERSION", "curate", "loadEntries", "planKnowledgePr", "readFingerprints", "renderPrBody", "resolveOwner"]) {
   if (!(name in mod)) { console.error(`✗ @software-factory/orchestrator does not export ${name}`); process.exitCode = 1; }
 }
 

@@ -1,0 +1,32 @@
+{
+  "provenance": {
+    "work_item": "#18",
+    "requirement": "Basket total must include every item the user adds",
+    "summary": "The basket total was missing the last item added. It now counts every item, so customers see the right price before checkout. Automated tests cover the fix and every check that ran passed.",
+    "plan": { "ref": "#18 plan comment", "approver": "@demo-frontend-owner" },
+    "risk": { "tier": "medium", "reasons": ["touches demo-app/src", "changed lines under size bump"] },
+    "agents": [
+      { "role": "implementer", "model": "sonnet" },
+      { "role": "reviewer", "model": "sonnet" },
+      { "role": "provenance summary", "model": "haiku" }
+    ],
+    "factory_version": "0.1.0",
+    "checks": [
+      { "name": "eslint", "status": "pass" },
+      { "name": "tsc", "status": "pass" },
+      { "name": "vitest", "status": "pass" },
+      { "name": "npm-audit", "status": "pass" },
+      { "name": "gitleaks", "status": "pass" },
+      { "name": "axe", "status": "skipped" }
+    ],
+    "merge_approver": "@demo-frontend-owner",
+    "deferred": ["Basket rounding rules not yet covered by tests"],
+    "adrs": ["ADR 0009"]
+  },
+  "whatChanged": [
+    "Fixed the off-by-one loop in `demo-app/src/basket.ts`",
+    "Added a regression test in `demo-app/test/basket.test.ts`"
+  ],
+  "evidence": ["Reviewer findings: 0 blocking"],
+  "changedPaths": ["demo-app/src/basket.ts", "demo-app/test/basket.test.ts"]
+}

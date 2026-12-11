@@ -1,0 +1,4 @@
+# Pretend owners for the synthetic demo app.
+*                     @demo-rota-lead
+/demo-app/src/**      @demo-frontend-owner
+/demo-app/test/       @demo-frontend-owner @demo-test-owner

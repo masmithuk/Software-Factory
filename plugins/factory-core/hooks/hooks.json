@@ -1,5 +1,5 @@
 {
-  "description": "factory-core safety hooks. Live-data guard: design §8, ADR 0004.",
+  "description": "factory-core safety hooks. Live-data guard (#5): design §8, ADR 0004. Core safety (#6): secrets, protected paths, git safety, tests-must-run; ADR 0011, 0012.",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,6 +8,31 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/data-guard/src/cli.ts\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/secret-guard.js\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/protected-paths.js\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/git-safety.js\"",
             "timeout": 30
           }
         ]
@@ -20,6 +45,38 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/data-guard/src/cli.ts\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/record-activity.js\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/require-tests.js\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/require-tests.js\"",
             "timeout": 30
           }
         ]

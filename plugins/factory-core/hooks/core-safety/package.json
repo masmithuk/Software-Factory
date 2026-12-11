@@ -1,0 +1,17 @@
+{
+  "name": "@software-factory/core-safety",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "factory-core safety hooks (#6). dist/ is committed (ADR 0012).",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

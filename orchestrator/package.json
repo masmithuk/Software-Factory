@@ -15,7 +15,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "recurrence": "npm run build && node dist/src/bin/recurrence.js"
+    "recurrence": "npm run build && node dist/src/bin/recurrence.js",
+    "checks": "npm run build && node dist/src/bin/checks.js"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

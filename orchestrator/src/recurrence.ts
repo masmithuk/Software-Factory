@@ -84,13 +84,13 @@ export function groupKey(category: Category, area: string): string {
   return `${category}:${normaliseArea(area)}`;
 }
 
-/** How much one occurrence counts: 1, or the security/production weight if larger. */
+/** How much one occurrence counts: 1, or the security or high-path weight if larger. */
 export function occurrenceWeight(fp: Fingerprint, config: WeightConfig): number {
   const { weights, security_categories } = config.recurrence;
   let weight = 1;
   if (security_categories.includes(fp.category)) weight = Math.max(weight, weights.security);
   if (fp.paths.some((p) => config.risk.paths.high.some((g) => matchesGlob(p, g)))) {
-    weight = Math.max(weight, weights.production);
+    weight = Math.max(weight, weights.high_path);
   }
   return weight;
 }

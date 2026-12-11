@@ -32,7 +32,7 @@ caps:
 recurrence:
   weights:
     security: 2      # one occurrence in a security category counts as this many
-    production: 2    # one occurrence touching risk.paths.high counts as this many
+    high_path: 2     # one occurrence touching risk.paths.high counts as this many
   security_categories: [secret-like, live-data-like, injection, dep-risk]
 
 # haiku | sonnet | opus, or a full model id such as claude-sonnet-5-5

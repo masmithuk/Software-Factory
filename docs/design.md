@@ -297,6 +297,7 @@ Then: a two-week trial on one personal project.
 ## 15. Open items for v2
 
 - Deploy, post-deploy and maintenance loops
+- A `production` fingerprint source from the post-deploy loop, with its own recurrence weight (v1 weights `risk.paths.high` failures via `recurrence.weights.high_path`, #13)
 - Azure DevOps adapter for the CI layer
 - Criteria for enabling low-risk auto-merge
 - Enterprise data residency options (e.g. UK-region model hosting) per client requirements

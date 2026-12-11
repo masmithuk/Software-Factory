@@ -37,10 +37,10 @@ export interface FactoryConfig {
     /**
      * How much one occurrence counts towards the thresholds (normal = 1).
      * `security`: category is in `security_categories`.
-     * `production`: a path matches `risk.paths.high` (production-critical code).
+     * `high_path`: one of its paths matches `risk.paths.high`.
      * If both apply, the larger weight is used.
      */
-    weights: { security: number; production: number };
+    weights: { security: number; high_path: number };
     /** Categories treated as security issues for weighting. */
     security_categories: Category[];
   };
@@ -77,7 +77,7 @@ export const DEFAULT_CONFIG: FactoryConfig = {
   },
   caps: { max_tokens_per_task: 200_000 },
   recurrence: {
-    weights: { security: 2, production: 2 },
+    weights: { security: 2, high_path: 2 },
     security_categories: ["secret-like", "live-data-like", "injection", "dep-risk"],
   },
   models: {
@@ -192,7 +192,7 @@ const SHAPE: Shape = {
   },
   caps: { max_tokens_per_task: positiveInt },
   recurrence: {
-    weights: { security: positiveInt, production: positiveInt },
+    weights: { security: positiveInt, high_path: positiveInt },
     security_categories: categoryList,
   },
   models: { classify: model, build: model, review: model, plan: model, high_risk_review: model },

@@ -114,14 +114,14 @@ describe("weighting", () => {
     expect(g.reason).toContain("weighted 4");
   });
 
-  it("an occurrence on a risk.paths.high path counts as production", () => {
+  it("an occurrence on a risk.paths.high path gets the high_path weight", () => {
     expect(occurrenceWeight(fp({ paths: ["auth/session.ts"] }), DEFAULT_CONFIG)).toBe(2);
     expect(only([fp({ paths: ["infra/main.tf"] })])).toMatchObject({ action: "note", score: 2 });
   });
 
   it("uses the larger weight when both apply, not the sum", () => {
     const config = structuredClone(DEFAULT_CONFIG);
-    config.recurrence.weights = { security: 3, production: 2 };
+    config.recurrence.weights = { security: 3, high_path: 2 };
     expect(occurrenceWeight(fp({ category: "secret-like", paths: ["auth/x.ts"] }), config)).toBe(3);
   });
 
@@ -134,7 +134,7 @@ describe("weighting", () => {
   });
 
   it("config defaults to weight 2 and rejects bad values", () => {
-    expect(DEFAULT_CONFIG.recurrence.weights).toEqual({ security: 2, production: 2 });
+    expect(DEFAULT_CONFIG.recurrence.weights).toEqual({ security: 2, high_path: 2 });
     const bad = validateConfig({ recurrence: { weights: { security: 0 }, security_categories: ["not-a-category"] } });
     expect(bad.ok).toBe(false);
     if (!bad.ok) {
@@ -166,6 +166,11 @@ describe("prevention ladder and reopening", () => {
     const g = only([...three, fp({ date: "2026-11-01" })], [landed(2)]);
     expect(g).toMatchObject({ action: "reopen", ticket: "#40", since_prevention: 1, suggested_rung: 3 });
     expect(g.suggested_step).toMatch(/automated check/i);
+  });
+
+  it("reopens however long the group was quiet after prevention landed (no time window)", () => {
+    const g = only([...three, fp({ date: "2027-11-01" })], [landed(2, "2026-10-10")]);
+    expect(g).toMatchObject({ action: "reopen", ticket: "#40", since_prevention: 1, suggested_rung: 3 });
   });
 
   it("an occurrence on the landing day does not count as recurrence", () => {

@@ -40,6 +40,11 @@ describe("config defaults", () => {
     expect(DEFAULT_CONFIG.risk.paths.low).not.toContain("x/**");
   });
 
+  it("size_exclude can be replaced or emptied", () => {
+    expect(parseConfig("risk:\n  bump:\n    size_exclude: []\n").risk.bump.size_exclude).toEqual([]);
+    expect(parseConfig('risk:\n  bump:\n    size_exclude: ["**/*.snap"]\n').risk.bump.size_exclude).toEqual(["**/*.snap"]);
+  });
+
   it("accepts full model ids", () => {
     expect(parseConfig("models:\n  build: claude-sonnet-5-5\n").models.build).toBe("claude-sonnet-5-5");
   });
@@ -60,6 +65,13 @@ describe("validation errors", () => {
       { path: "risk.bump.max_changed_lines", message: "expected a whole number greater than 0, got number -1" },
     ]);
     expect(issuesOf({ escalation: { on_cost_cap: "yes" } })[0]?.message).toBe('expected true or false, got "yes"');
+  });
+
+  it("checks risk.bump.size_exclude is a list of globs", () => {
+    expect(issuesOf({ risk: { bump: { size_exclude: "**/test/**" } } })).toEqual([
+      { path: "risk.bump.size_exclude", message: 'expected a list of glob patterns, got "**/test/**"' },
+    ]);
+    expect(issuesOf({ risk: { bump: { size_exclude: ["ok/**", ""] } } })[0]?.path).toBe("risk.bump.size_exclude[1]");
   });
 
   it("rejects unknown keys and suggests typo fixes", () => {

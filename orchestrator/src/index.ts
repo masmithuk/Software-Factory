@@ -1,0 +1,7 @@
+export const FACTORY_VERSION = "0.1.0";
+
+export type Edition = "lite" | "enterprise";
+
+export function describe(edition: Edition): string {
+  return `software-factory ${FACTORY_VERSION} (${edition})`;
+}

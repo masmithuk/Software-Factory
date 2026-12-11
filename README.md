@@ -8,3 +8,22 @@ Agents plan, build, review and fix; a deterministic orchestrator owns the gate; 
 - Decisions: [docs/decisions/](docs/decisions/)
 
 Status: design agreed, v1 not yet built.
+
+## Install (Claude Code)
+
+```
+/plugin install factory-core --marketplace masmithuk/software-factory
+```
+
+Enterprise add-on (requires factory-core):
+
+```
+/plugin install factory-enterprise --marketplace masmithuk/software-factory
+```
+
+## Develop
+
+```
+npm ci
+npm run check   # lint, typecheck, test, validate plugin manifests
+```

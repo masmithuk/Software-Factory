@@ -1,0 +1,7 @@
+{
+  "name": "factory-core",
+  "version": "0.1.0",
+  "description": "Lite edition of the software factory: core skills, reviewer and fixer agents, and safety hooks",
+  "author": { "name": "masmithuk" },
+  "license": "MIT"
+}

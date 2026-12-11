@@ -1,0 +1,22 @@
+{
+  "name": "software-factory",
+  "owner": { "name": "masmithuk" },
+  "metadata": {
+    "description": "Safe, cost-aware agentic software factory for Claude Code",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "factory-core",
+      "source": "./plugins/factory-core",
+      "description": "Lite edition: core skills, reviewer and fixer agents, and safety hooks",
+      "version": "0.1.0"
+    },
+    {
+      "name": "factory-enterprise",
+      "source": "./plugins/factory-enterprise",
+      "description": "Enterprise add-on: stricter hooks, org rules and knowledge. Only ever tightens factory-core.",
+      "version": "0.1.0"
+    }
+  ]
+}

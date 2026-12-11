@@ -13,7 +13,7 @@ It is deliberately standalone: it has its own `package.json` and lockfile and is
 
 ## Bugs
 
-This version is meant to be bug-free. Bugs are planted on purpose later by #19 ("Seeded bugs, planted data samples and evals"), together with the evals that expect the factory to find them.
+This app is meant to be bug-free. The seeded bugs for evals (#19) live in `evals/seeded-bugs.json` and are only applied to temporary copies. If you change a file here, run `npm test -w evals` from the repo root, which checks that every seeded bug still applies.
 
 ## Commands
 

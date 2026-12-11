@@ -1,0 +1,17 @@
+{
+  "name": "@software-factory/evals",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Seeded bugs, planted data samples and the eval runner (#19, design §14).",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "eval": "vitest run --config vitest.eval.config.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

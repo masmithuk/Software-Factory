@@ -1,0 +1,7 @@
+{
+  "name": "factory-enterprise",
+  "version": "0.1.0",
+  "description": "Enterprise add-on for the software factory: stricter hooks, org rules and knowledge. Requires factory-core and only ever tightens it.",
+  "author": { "name": "masmithuk" },
+  "license": "MIT"
+}

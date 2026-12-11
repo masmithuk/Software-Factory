@@ -1,0 +1,12 @@
+# Owner sign-off for this repo's high-risk paths (design §6, #40).
+# Mirrors risk.paths.high in .factory/config.yml; orchestrator/test/repo-config.test.ts keeps them in step.
+/plugins/**/hooks/**           @masmithuk
+/plugins/**/agents/**          @masmithuk
+/plugins/**/skills/**          @masmithuk
+/orchestrator/src/state.ts     @masmithuk
+/orchestrator/src/contracts.ts @masmithuk
+/.github/**                    @masmithuk
+/.factory/**                   @masmithuk
+/.claude/**                    @masmithuk
+/CLAUDE.md                     @masmithuk
+/CODEOWNERS                    @masmithuk

@@ -1,0 +1,37 @@
+# .factory/config.yml — per-repo Software Factory settings (design §7).
+# Every setting is optional. Delete any line to use the default shown here.
+
+# lite | enterprise
+edition: lite
+
+risk:
+  # Glob patterns that set the starting risk tier of a change.
+  paths:
+    low: ["docs/**", "**/*.md"]
+    high: ["auth/**", "infra/**", "**/migrations/**"]
+  # Signals that bump a change up a tier.
+  bump:
+    max_changed_lines: 400     # more changed lines than this bumps the tier
+    high_paths_threshold: 2    # touching this many high-risk paths bumps the tier
+    new_dependency: true       # adding a dependency bumps the tier
+    migration: true            # adding a migration bumps the tier
+
+# When the factory stops and raises a `factory:blocked` issue.
+escalation:
+  max_fix_rounds: 3            # fix rounds without green before escalating
+  on_repeat_fingerprint: true  # same failure fingerprint recurs within one PR
+  on_data_guard: true          # live-data guard tripped
+  on_ambiguous_result: true    # a check result can't be interpreted
+  on_cost_cap: true            # caps.max_tokens_per_task reached
+  high_risk_to_human: true     # high-risk change after first review (Lite)
+
+caps:
+  max_tokens_per_task: 200000
+
+# haiku | sonnet | opus, or a full model id such as claude-sonnet-5-5
+models:
+  classify: haiku
+  build: sonnet
+  review: sonnet
+  plan: opus
+  high_risk_review: opus

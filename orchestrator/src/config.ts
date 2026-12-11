@@ -3,6 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse as parseYaml, YAMLParseError } from "yaml";
+import { CHECK_FORMATS, DEFAULT_CHECKS, type ChecksConfig } from "./checks.js";
 import { CATEGORIES, type Category } from "./contracts.js";
 import type { Edition } from "./index.js";
 
@@ -53,6 +54,8 @@ export interface FactoryConfig {
     plan: ModelChoice;
     high_risk_review: ModelChoice;
   };
+  /** Deterministic checks run before any LLM (design §5 step 4, #8). */
+  checks: ChecksConfig;
 }
 
 export const DEFAULT_CONFIG: FactoryConfig = {
@@ -90,6 +93,7 @@ export const DEFAULT_CONFIG: FactoryConfig = {
     plan: "opus",
     high_risk_review: "opus",
   },
+  checks: DEFAULT_CHECKS,
 };
 
 export interface ConfigIssue {
@@ -177,7 +181,14 @@ const categoryList: Rule = (v, path, issues) => {
   return ok ? v : undefined;
 };
 
+const command: Rule = (v, path, issues) => {
+  if (typeof v === "string" && v.trim() !== "") return v;
+  issues.push({ path, message: `expected a non-empty shell command, got ${describeValue(v)}` });
+};
+
 type Shape = { [key: string]: Rule | Shape };
+
+const CHECK_SHAPE: Shape = { enabled: bool, command, format: oneOf(CHECK_FORMATS) };
 
 const SHAPE: Shape = {
   edition: oneOf(EDITIONS),
@@ -205,6 +216,20 @@ const SHAPE: Shape = {
     security_categories: categoryList,
   },
   models: { classify: model, build: model, review: model, plan: model, high_risk_review: model },
+  checks: {
+    timeout_seconds: positiveInt,
+    max_issues_per_check: positiveInt,
+    run: {
+      lint: CHECK_SHAPE,
+      types: CHECK_SHAPE,
+      "unit-tests": CHECK_SHAPE,
+      build: CHECK_SHAPE,
+      sast: CHECK_SHAPE,
+      "secret-scan": CHECK_SHAPE,
+      "dependency-audit": CHECK_SHAPE,
+      a11y: CHECK_SHAPE,
+    },
+  },
 };
 
 /** Walks `input` against `shape`, filling gaps from `defaults` and collecting every issue. */

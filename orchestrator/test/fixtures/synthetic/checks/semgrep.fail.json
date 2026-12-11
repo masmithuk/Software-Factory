@@ -1,0 +1,1 @@
+{"results":[{"check_id":"javascript.lang.security.audit.sqli.node-sql-injection","path":"src/api/orders.ts","start":{"line":21,"col":5},"end":{"line":21,"col":40},"extra":{"message":"Untrusted input concatenated into a SQL query.","severity":"ERROR","lines":"db.query('SELECT * FROM orders WHERE id=' + id)"}}],"errors":[]}

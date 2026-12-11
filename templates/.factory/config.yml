@@ -44,3 +44,21 @@ models:
   review: sonnet
   plan: opus
   high_risk_review: opus
+
+# Deterministic checks, run before any LLM (design §5 step 4). Commands run from the repo root.
+# A missing tool, timeout or unreadable output is an `error`, which escalates (fails closed).
+# enabled: false reports the check as `skipped`, so the gap stays visible.
+# format: eslint | tsc | vitest | npm-audit | semgrep | gitleaks | pa11y | axe | exit-code
+checks:
+  timeout_seconds: 600
+  max_issues_per_check: 50
+  run:
+    lint:             { enabled: true, format: eslint,    command: "npx --no-install eslint . --format json" }
+    types:            { enabled: true, format: tsc,       command: "npx --no-install tsc --noEmit --pretty false" }
+    unit-tests:       { enabled: true, format: vitest,    command: "npx --no-install vitest run --reporter=json" }
+    build:            { enabled: true, format: exit-code, command: "npm run build --if-present" }
+    sast:             { enabled: true, format: semgrep,   command: "semgrep scan --config p/default --json --metrics=off --quiet" }
+    secret-scan:      { enabled: true, format: gitleaks,  command: "gitleaks dir . --redact --no-banner --report-format json --report-path - --exit-code 1" }
+    dependency-audit: { enabled: true, format: npm-audit, command: "npm audit --json --audit-level=high" }
+    # Needs a running UI and a .pa11yci file. Turn on for UI repos (or use format: axe).
+    a11y:             { enabled: false, format: pa11y,    command: "npx --no-install pa11y-ci --json" }

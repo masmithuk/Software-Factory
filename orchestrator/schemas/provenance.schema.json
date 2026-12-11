@@ -66,6 +66,25 @@
     },
     "merge_approver": { "type": "string", "minLength": 1 },
     "deferred": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "adrs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+    "adrs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "resolutions": {
+      "description": "Human resolutions of factory:blocked escalations (#32): who, when, why.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "at", "by", "via", "reason", "blocked_reason", "to"],
+        "properties": {
+          "action": { "enum": ["resume", "abandon"] },
+          "at": { "type": "string", "format": "date-time" },
+          "by": { "type": "string", "minLength": 1 },
+          "via": { "enum": ["label", "issue-close"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "blocked_reason": { "type": "string", "minLength": 1 },
+          "to": { "enum": ["building", "checks", "fixing", "abandoned"] },
+          "fix_rounds": { "enum": ["reset", "keep"] }
+        }
+      }
+    }
   }
 }

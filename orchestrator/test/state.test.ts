@@ -84,9 +84,10 @@ describe("transition table", () => {
     expect(Object.keys(TRANSITIONS).sort()).toEqual([...STATES].sort());
   });
 
-  it("every open state can reach blocked; merged and blocked are terminal", () => {
+  it("every open state can reach blocked; merged and abandoned are terminal; blocked only resumes or abandons", () => {
     for (const s of STATES) {
-      if (s === "merged" || s === "blocked") expect(TRANSITIONS[s]).toEqual([]);
+      if (s === "merged" || s === "abandoned") expect(TRANSITIONS[s]).toEqual([]);
+      else if (s === "blocked") expect([...TRANSITIONS[s]].sort()).toEqual(["abandoned", "building", "checks", "fixing"]);
       else expect(canTransition(s, "blocked")).toBe(true);
     }
   });
@@ -136,8 +137,8 @@ describe("rejected events", () => {
     expect(transition(at("review"), { type: "merged" }, cfg(), NOW).ok).toBe(false);
   });
 
-  it("terminal states accept nothing, not even escalation", () => {
-    for (const s of ["merged", "blocked"] as const) {
+  it("terminal and blocked states accept no escalation", () => {
+    for (const s of ["merged", "abandoned", "blocked"] as const) {
       expect(transition(at(s), { type: "escalate", detail: "x" }, cfg(), NOW).ok).toBe(false);
     }
   });
@@ -241,7 +242,7 @@ describe("blocked: escalation triggers (§7)", () => {
   });
 
   it.each(["data-guard", "cost-cap"] as const)("%s tripped in any open state", (guard) => {
-    for (const s of STATES.filter((x) => x !== "merged" && x !== "blocked")) {
+    for (const s of STATES.filter((x) => x !== "merged" && x !== "blocked" && x !== "abandoned")) {
       const item = apply(at(s), { type: "guard_tripped", guard, detail: "synthetic" });
       expect(item.blocked).toEqual({ reason: guard, detail: "synthetic", from: s, notify: true });
     }

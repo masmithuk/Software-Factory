@@ -22,13 +22,12 @@ import {
   type RiskTier,
   type WorkItemId,
 } from "./contracts.js";
+import { DEFAULT_CONFIG, type FactoryConfig } from "./config.js";
 import { FINGERPRINTS_PATH } from "./fingerprints.js";
 
 export const KNOWLEDGE_DIR = "knowledge";
 /** Notes whose fingerprints are quiet for longer than this are retired (~3 months). */
 export const QUIET_DAYS = 90;
-/** One repeat of a security issue counts as more (design §9). */
-export const SECURITY_CATEGORIES: readonly Category[] = ["secret-like", "live-data-like", "injection"];
 const NOTE_AT = 2;
 const PREVENTION_AT = 3;
 
@@ -146,6 +145,13 @@ export interface CurateInput {
   today: string;
   fingerprints: readonly Fingerprint[];
   entries: readonly KnowledgeEntry[];
+  /** From config `knowledge.weights`; defaults to DEFAULT_CONFIG. */
+  weights?: FactoryConfig["knowledge"]["weights"];
+}
+
+/** A fingerprint counts as the larger of its category and source weight (never the product). */
+export function fingerprintWeight(fp: Fingerprint, weights: FactoryConfig["knowledge"]["weights"]): number {
+  return Math.max(weights.categories[fp.category] ?? 1, weights.sources[fp.source] ?? 1);
 }
 
 interface Group {
@@ -195,6 +201,7 @@ function needsConfirm(entry: KnowledgeEntry, g: Group): boolean {
 /** Work out what should change in knowledge/. Pure and order-independent. */
 export function curate(input: CurateInput): CuratorResult {
   const { today, entries } = input;
+  const weights = input.weights ?? DEFAULT_CONFIG.knowledge.weights;
   const notes: NoteProposal[] = [];
   const prevention: PreventionCandidate[] = [];
 
@@ -214,9 +221,9 @@ export function curate(input: CurateInput): CuratorResult {
         last_seen: g.last,
       });
     }
-    const weighted = occurrences * (SECURITY_CATEGORIES.includes(g.category) ? 2 : 1);
+    const weighted = g.fingerprints.reduce((sum, f) => sum + fingerprintWeight(f, weights), 0);
     if (weighted >= PREVENTION_AT) {
-      prevention.push({ category: g.category, area: g.area, occurrences, weighted, note_path: path });
+      prevention.push({ category: g.category, area: g.area, occurrences, weighted, last_seen: g.last, note_path: path });
     }
   }
 

@@ -57,12 +57,13 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["category", "area", "occurrences", "weighted", "note_path"],
+        "required": ["category", "area", "occurrences", "weighted", "last_seen", "note_path"],
         "properties": {
           "category": { "$ref": "common.schema.json#/definitions/category" },
           "area": { "$ref": "#/definitions/area" },
           "occurrences": { "type": "integer", "minimum": 1 },
           "weighted": { "type": "integer", "minimum": 3 },
+          "last_seen": { "$ref": "#/definitions/date" },
           "note_path": { "$ref": "#/definitions/knowledgePath" }
         }
       }

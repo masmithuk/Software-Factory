@@ -32,7 +32,8 @@ export interface Fingerprint {
   area: string;
   paths: string[];
   fix_ref?: string;
-  source: "review" | "check" | "escalation" | "waste";
+  /** `production`: incidents and post-deploy monitoring. Unused until v2. */
+  source: "review" | "check" | "escalation" | "waste" | "production";
   /** YYYY-MM-DD */
   date: string;
 }
@@ -211,8 +212,10 @@ export interface PreventionCandidate {
   category: Category;
   area: string;
   occurrences: number;
-  /** Security categories count double (design §9). */
+  /** Occurrences weighted by config `knowledge.weights` (design §9). */
   weighted: number;
+  /** Latest occurrence. The orchestrator reopens a landed prevention ticket if this is after it landed. */
+  last_seen: string;
   note_path: string;
 }
 

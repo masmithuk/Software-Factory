@@ -40,7 +40,10 @@
         "area": { "type": "string", "minLength": 1 },
         "paths": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/repoPath" } },
         "fix_ref": { "type": "string", "minLength": 1 },
-        "source": { "enum": ["review", "check", "escalation", "waste"] },
+        "source": {
+          "description": "Where the failure was found. `production` is for incidents and post-deploy monitoring; nothing produces it until v2.",
+          "enum": ["review", "check", "escalation", "waste", "production"]
+        },
         "date": { "type": "string", "format": "date" }
       }
     }

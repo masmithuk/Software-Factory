@@ -26,18 +26,22 @@ work-item state.
    ```bash
    node --input-type=module -e '
    import { readFileSync } from "node:fs";
-   import { curate, loadEntries, planKnowledgePr, readFingerprints } from "./orchestrator/dist/src/index.js";
+   import { curate, loadConfig, loadEntries, planKnowledgePr, readFingerprints } from "./orchestrator/dist/src/index.js";
    const [work_item, today, owner, model] = process.argv.slice(1);
+   const { knowledge } = await loadConfig(".");
    const fingerprints = readFingerprints(readFileSync("knowledge/fingerprints.jsonl", "utf8"));
    const entries = loadEntries("knowledge");
-   const result = curate({ work_item, today, fingerprints, entries });
+   const result = curate({ work_item, today, fingerprints, entries, weights: knowledge.weights });
    const plan = planKnowledgePr(result, { fingerprints, entries, owner, model,
      risk: { tier: "low", reasons: ["docs-only change under knowledge/"] } });
    console.log(JSON.stringify({ result, plan }, null, 2));
    ' "#<n>" "<date>" "<owner>" "<model>" > /tmp/curator.json
    ```
 4. Return `result` to the orchestrator. It is a `curator-result` contract and
-   lists any prevention candidates for the orchestrator to ticket.
+   lists any prevention candidates for the orchestrator to ticket. Each candidate
+   carries `last_seen`, so the orchestrator can reopen a prevention ticket whose fix
+   has already landed, however long the issue was quiet. Weights come from
+   `.factory/config.yml` (`knowledge.weights`).
 5. If `plan` is `null`, stop: nothing to change.
 6. Otherwise create the branch `plan.branch`, apply the plan with
    `applyKnowledgePlan(".", plan)`, then check that `git status` shows changes under `knowledge/` only.

@@ -45,6 +45,28 @@ describe("config defaults", () => {
   });
 });
 
+describe("knowledge weights", () => {
+  it("defaults count security categories and production findings double", () => {
+    expect(DEFAULT_CONFIG.knowledge.weights).toEqual({
+      categories: { "secret-like": 2, "live-data-like": 2, injection: 2 },
+      sources: { production: 2 },
+    });
+  });
+
+  it("merges a weight map over the defaults, so dep-risk can be added", () => {
+    const c = parseConfig("knowledge:\n  weights:\n    categories:\n      dep-risk: 2\n      injection: 1\n");
+    expect(c.knowledge.weights.categories).toEqual({ "secret-like": 2, "live-data-like": 2, injection: 1, "dep-risk": 2 });
+    expect(c.knowledge.weights.sources).toEqual({ production: 2 });
+  });
+
+  it("rejects unknown categories or sources and non-positive weights", () => {
+    expect(issuesOf({ knowledge: { weights: { categories: { "made-up": 2 }, sources: { production: 0 } } } })).toEqual([
+      { path: "knowledge.weights.categories.made-up", message: expect.stringContaining("unknown category") },
+      { path: "knowledge.weights.sources.production", message: "expected a whole number greater than 0, got number 0" },
+    ]);
+  });
+});
+
 describe("template", () => {
   it("templates/.factory/config.yml is valid and equals the defaults", async () => {
     expect(parseConfig(await readFile(TEMPLATE, "utf8"))).toEqual(DEFAULT_CONFIG);

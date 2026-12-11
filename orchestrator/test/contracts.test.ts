@@ -136,7 +136,7 @@ const curated: CuratorResult = {
     },
   ],
   prevention: [
-    { category: "null-handling", area: "orchestrator", occurrences: 3, weighted: 3, note_path: "knowledge/null-handling--orchestrator.md" },
+    { category: "null-handling", area: "orchestrator", occurrences: 3, weighted: 3, last_seen: "2026-12-05", note_path: "knowledge/null-handling--orchestrator.md" },
   ],
 };
 

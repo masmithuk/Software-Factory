@@ -28,6 +28,20 @@ escalation:
 caps:
   max_tokens_per_task: 200000
 
+# Recurrence weights for the knowledge curator (design §9). Each fingerprint counts
+# as the larger of its category weight and source weight (default 1). A weighted
+# count of 3+ makes a prevention candidate. Entries merge over these defaults;
+# set one to 1 to drop it. `production` (incidents, post-deploy monitoring) is
+# unused until v2.
+knowledge:
+  weights:
+    categories:
+      secret-like: 2
+      live-data-like: 2
+      injection: 2
+    sources:
+      production: 2
+
 # haiku | sonnet | opus, or a full model id such as claude-sonnet-5-5
 models:
   classify: haiku

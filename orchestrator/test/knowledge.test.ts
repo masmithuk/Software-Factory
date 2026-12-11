@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG } from "../src/config.js";
 import { validate, type Fingerprint } from "../src/contracts.js";
 import {
   applyKnowledgePlan,
@@ -128,6 +129,7 @@ describe("curate", () => {
         area: "demo-app",
         occurrences: 3,
         weighted: 3,
+        last_seen: "2026-12-03",
         note_path: "knowledge/null-handling--demo-app.md",
       },
     ]);
@@ -137,6 +139,45 @@ describe("curate", () => {
     const fps = [fp({ category: "injection" }), fp({ category: "injection", date: "2026-12-04" })];
     const r = curate({ ...base, fingerprints: fps, entries: [] });
     expect(r.prevention).toEqual([expect.objectContaining({ category: "injection", occurrences: 2, weighted: 4 })]);
+  });
+
+  it("takes weights from config, so dep-risk can be weighted", () => {
+    const fps = [fp({ category: "dep-risk" }), fp({ category: "dep-risk", date: "2026-12-04" })];
+    expect(curate({ ...base, fingerprints: fps, entries: [] }).prevention).toEqual([]);
+    const weights = { ...DEFAULT_CONFIG.knowledge.weights, categories: { "dep-risk": 2 } };
+    const r = curate({ ...base, fingerprints: fps, entries: [], weights });
+    expect(r.prevention).toEqual([expect.objectContaining({ category: "dep-risk", weighted: 4 })]);
+  });
+
+  it("weights production findings (v2 incidents and monitoring) by source", () => {
+    const fps = [fp({ source: "production" }), fp({ date: "2026-12-04" })];
+    const r = curate({ ...base, fingerprints: fps, entries: [] });
+    expect(r.prevention).toEqual([expect.objectContaining({ occurrences: 2, weighted: 3 })]);
+  });
+
+  it("uses the larger weight when category and source both apply, not the product", () => {
+    const fps = [fp({ category: "injection", source: "production" }), fp({ category: "injection", date: "2026-12-04" })];
+    const r = curate({ ...base, fingerprints: fps, entries: [] });
+    expect(r.prevention).toEqual([expect.objectContaining({ weighted: 4 })]);
+  });
+
+  it("flags a recurrence after a long quiet spell, so a failed prevention fix is noticed", () => {
+    // Three hits led to a prevention change in March; the note was later retired.
+    // One new hit in December must still surface the prevention candidate, with the
+    // date the orchestrator compares against when the prevention change landed.
+    const history = [fp({ date: "2026-03-01" }), fp({ date: "2026-03-02" }), fp({ date: "2026-03-03" })];
+    const r = curate({ ...base, fingerprints: [...history, fp({ date: "2026-12-10" })], entries: [] });
+    expect(r.prevention).toEqual([
+      {
+        category: "null-handling",
+        area: "demo-app",
+        occurrences: 4,
+        weighted: 4,
+        last_seen: "2026-12-10",
+        note_path: "knowledge/null-handling--demo-app.md",
+      },
+    ]);
+    expect(r.notes).toEqual([expect.objectContaining({ action: "add", last_seen: "2026-12-10" })]);
   });
 
   it("confirms an existing note instead of adding a duplicate", () => {

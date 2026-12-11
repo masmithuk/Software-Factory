@@ -3,6 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse as parseYaml, YAMLParseError } from "yaml";
+import { CATEGORIES, type Category, type Fingerprint } from "./contracts.js";
 import type { Edition } from "./index.js";
 
 export const CONFIG_PATH = ".factory/config.yml";
@@ -32,6 +33,13 @@ export interface FactoryConfig {
     high_risk_to_human: boolean;
   };
   caps: { max_tokens_per_task: number };
+  knowledge: {
+    /** Recurrence weights (design §9). A fingerprint counts as the larger of its category and source weight; default 1. */
+    weights: {
+      categories: Partial<Record<Category, number>>;
+      sources: Partial<Record<Fingerprint["source"], number>>;
+    };
+  };
   models: {
     classify: ModelChoice;
     build: ModelChoice;
@@ -64,6 +72,12 @@ export const DEFAULT_CONFIG: FactoryConfig = {
     high_risk_to_human: true,
   },
   caps: { max_tokens_per_task: 200_000 },
+  knowledge: {
+    weights: {
+      categories: { "secret-like": 2, "live-data-like": 2, injection: 2 },
+      sources: { production: 2 },
+    },
+  },
   models: {
     classify: "haiku",
     build: "sonnet",
@@ -143,6 +157,28 @@ const globList: Rule = (v, path, issues) => {
   return v;
 };
 
+export const FINGERPRINT_SOURCES = ["review", "check", "escalation", "waste", "production"] as const satisfies readonly Fingerprint["source"][];
+
+/** A map of allowed keys to positive weights, merged over `defaults` (set a key to 1 to drop its extra weight). */
+const weightMap =
+  (allowed: readonly string[], kind: string, defaults: Record<string, number>): Rule =>
+  (v, path, issues) => {
+    if (!isPlainObject(v)) {
+      issues.push({ path, message: `expected ${kind}: weight pairs, got ${describeValue(v)}` });
+      return;
+    }
+    const out: Record<string, number> = { ...defaults };
+    for (const [key, w] of Object.entries(v)) {
+      if (!allowed.includes(key)) {
+        issues.push({ path: `${path}.${key}`, message: `unknown ${kind}; allowed: ${allowed.join(", ")}` });
+        continue;
+      }
+      const n = positiveInt(w, `${path}.${key}`, issues);
+      if (typeof n === "number") out[key] = n;
+    }
+    return out;
+  };
+
 type Shape = { [key: string]: Rule | Shape };
 
 const SHAPE: Shape = {
@@ -160,6 +196,12 @@ const SHAPE: Shape = {
     high_risk_to_human: bool,
   },
   caps: { max_tokens_per_task: positiveInt },
+  knowledge: {
+    weights: {
+      categories: weightMap(CATEGORIES, "category", DEFAULT_CONFIG.knowledge.weights.categories),
+      sources: weightMap(FINGERPRINT_SOURCES, "source", DEFAULT_CONFIG.knowledge.weights.sources),
+    },
+  },
   models: { classify: model, build: model, review: model, plan: model, high_risk_review: model },
 };
 

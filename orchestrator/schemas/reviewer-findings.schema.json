@@ -1,0 +1,39 @@
+{
+  "$id": "https://software-factory.local/schemas/reviewer-findings.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Reviewer findings",
+  "description": "Output of a reviewer agent for one review pass (design §5 step 6).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["work_item", "reviewer", "model", "risk_tier", "files_reviewed", "findings"],
+  "properties": {
+    "work_item": { "$ref": "common.schema.json#/definitions/workItemId" },
+    "reviewer": { "type": "string", "minLength": 1 },
+    "model": { "$ref": "common.schema.json#/definitions/model" },
+    "risk_tier": { "$ref": "common.schema.json#/definitions/riskTier" },
+    "suggest_raise_tier": {
+      "description": "A reviewer may suggest raising the tier, never lowering it (design §6).",
+      "enum": ["medium", "high"]
+    },
+    "files_reviewed": { "type": "array", "items": { "$ref": "common.schema.json#/definitions/repoPath" } },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "severity", "file", "category", "message", "fingerprint_candidate"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "severity": { "$ref": "common.schema.json#/definitions/severity" },
+          "file": { "$ref": "common.schema.json#/definitions/repoPath" },
+          "line": { "type": "integer", "minimum": 1 },
+          "end_line": { "type": "integer", "minimum": 1 },
+          "category": { "$ref": "common.schema.json#/definitions/category" },
+          "message": { "type": "string", "minLength": 1 },
+          "suggestion": { "type": "string" },
+          "fingerprint_candidate": { "$ref": "common.schema.json#/definitions/fingerprint" }
+        }
+      }
+    }
+  }
+}

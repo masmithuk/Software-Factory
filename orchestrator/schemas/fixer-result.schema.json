@@ -1,0 +1,42 @@
+{
+  "$id": "https://software-factory.local/schemas/fixer-result.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Fixer result",
+  "description": "Output of the fixer agent for one fix round (design §5 step 7).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["work_item", "model", "round", "outcomes", "changed_files"],
+  "properties": {
+    "work_item": { "$ref": "common.schema.json#/definitions/workItemId" },
+    "model": { "$ref": "common.schema.json#/definitions/model" },
+    "round": { "type": "integer", "minimum": 1 },
+    "revision": {
+      "description": "Commit SHA pushed. Absent when nothing was changed.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$"
+    },
+    "outcomes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["finding_id", "status"],
+        "properties": {
+          "finding_id": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["fixed", "skipped", "deferred", "disputed"] },
+          "known_fix_ref": {
+            "description": "fix_ref from the fingerprint store when a known fix was applied.",
+            "type": "string",
+            "minLength": 1
+          },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "changed_files": {
+      "description": "Only these files are re-reviewed.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/definitions/repoPath" }
+    }
+  }
+}

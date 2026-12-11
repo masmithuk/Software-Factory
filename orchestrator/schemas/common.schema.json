@@ -1,0 +1,48 @@
+{
+  "$id": "https://software-factory.local/schemas/common.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Shared definitions",
+  "definitions": {
+    "category": {
+      "description": "Fixed starter categories (design §9). Extended only by a human.",
+      "enum": [
+        "null-handling", "a11y-label", "a11y-contrast", "flaky-timing", "type-any",
+        "missing-test", "weak-test", "secret-like", "live-data-like", "injection",
+        "dep-risk", "error-handling", "perf-regression", "api-contract", "style-rule"
+      ]
+    },
+    "severity": { "enum": ["blocking", "major", "minor", "info"] },
+    "riskTier": { "enum": ["low", "medium", "high"] },
+    "model": {
+      "description": "Model used for a job (design §11).",
+      "type": "string",
+      "minLength": 1
+    },
+    "repoPath": {
+      "description": "Repository-relative path, no leading slash.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^/]"
+    },
+    "workItemId": {
+      "description": "Ticket reference, e.g. \"#4\".",
+      "type": "string",
+      "pattern": "^#[0-9]+$"
+    },
+    "fingerprint": {
+      "description": "Recurrence fingerprint (design §9).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "detail", "area", "paths", "source", "date"],
+      "properties": {
+        "category": { "$ref": "#/definitions/category" },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "area": { "type": "string", "minLength": 1 },
+        "paths": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/repoPath" } },
+        "fix_ref": { "type": "string", "minLength": 1 },
+        "source": { "enum": ["review", "check", "escalation", "waste"] },
+        "date": { "type": "string", "format": "date" }
+      }
+    }
+  }
+}

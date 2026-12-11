@@ -9,7 +9,8 @@
     "rootDir": ".",
     "declaration": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node"],
+    "resolveJsonModule": true
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "schemas/*.json"]
 }

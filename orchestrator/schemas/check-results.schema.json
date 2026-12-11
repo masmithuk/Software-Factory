@@ -1,0 +1,46 @@
+{
+  "$id": "https://software-factory.local/schemas/check-results.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Check results",
+  "description": "Deterministic check results for one revision (design §5 step 4).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["work_item", "revision", "checks"],
+  "properties": {
+    "work_item": { "$ref": "common.schema.json#/definitions/workItemId" },
+    "revision": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "kind", "status"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "kind": {
+            "enum": ["lint", "types", "unit-tests", "build", "sast", "secret-scan", "dependency-audit", "a11y", "other"]
+          },
+          "status": { "enum": ["pass", "fail", "error", "skipped"] },
+          "summary": { "type": "string" },
+          "duration_ms": { "type": "integer", "minimum": 0 },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["message"],
+              "properties": {
+                "file": { "$ref": "common.schema.json#/definitions/repoPath" },
+                "line": { "type": "integer", "minimum": 1 },
+                "rule": { "type": "string" },
+                "message": { "type": "string", "minLength": 1 },
+                "category": { "$ref": "common.schema.json#/definitions/category" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

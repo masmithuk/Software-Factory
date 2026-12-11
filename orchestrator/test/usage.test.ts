@@ -1,0 +1,145 @@
+// All fixture data is synthetic. No live data.
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, type FactoryConfig } from "../src/config.js";
+import type { UsageEntry } from "../src/contracts.js";
+import { buildEscalationIssue } from "../src/escalation.js";
+import { newWorkItem, transition, type WorkItem } from "../src/state.js";
+import {
+  appendUsage,
+  cappedTokens,
+  checkCap,
+  readUsage,
+  recordUsage,
+  workItemTokens,
+} from "../src/usage.js";
+
+const NOW = new Date("2026-12-11T12:00:00Z");
+
+function cfg(cap: number): FactoryConfig {
+  return { ...DEFAULT_CONFIG, caps: { max_tokens_per_task: cap } };
+}
+
+function run(extra: Partial<UsageEntry> = {}): UsageEntry {
+  return {
+    timestamp: "2026-12-11T12:00:00.000Z",
+    work_item: "#16",
+    stage: "build",
+    task: "implement",
+    model: "sonnet",
+    tokens: { input: 600, output: 400 },
+    outcome: "ok",
+    ...extra,
+  };
+}
+
+let dir: string;
+let file: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "usage-"));
+  file = join(dir, ".factory", "usage.jsonl");
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe("cappedTokens", () => {
+  it("counts input, output and cache writes but not cache reads", () => {
+    expect(cappedTokens({ input: 10, output: 5, cache_read: 1000, cache_write: 3 })).toBe(18);
+  });
+});
+
+describe("usage log", () => {
+  it("treats a missing log as empty", async () => {
+    expect(await readUsage(file)).toEqual([]);
+  });
+
+  it("appends one validated line per run, creating the folder", async () => {
+    await appendUsage(file, run());
+    await appendUsage(file, run({ stage: "review", task: "review", context_loaded: ["docs/INDEX.md"] }));
+    const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(await readUsage(file)).toHaveLength(2);
+  });
+
+  it("refuses an entry that breaks the contract", async () => {
+    await expect(appendUsage(file, run({ tokens: { input: -1, output: 0 } }))).rejects.toThrow(/invalid usage entry/);
+    await expect(readUsage(file)).resolves.toEqual([]);
+  });
+
+  it("reports a corrupt line with its line number", async () => {
+    await appendUsage(file, run());
+    await writeFile(file, `${await readFile(file, "utf8")}not json\n`);
+    await expect(readUsage(file)).rejects.toThrow(/line 2/);
+  });
+
+  it("totals tokens per work item", () => {
+    const entries = [run(), run({ work_item: "#17" }), run({ tokens: { input: 1, output: 1, cache_write: 8 } })];
+    expect(workItemTokens(entries, "#16")).toBe(1010);
+    expect(workItemTokens(entries, "#17")).toBe(1000);
+  });
+});
+
+describe("checkCap", () => {
+  it("is quiet under the cap and trips on reaching it", () => {
+    expect(checkCap("#16", 999, cfg(1000))).toBeUndefined();
+    expect(checkCap("#16", 1000, cfg(1000))).toMatchObject({ type: "guard_tripped", guard: "cost-cap" });
+  });
+});
+
+describe("recordUsage", () => {
+  it("records runs under the cap without an event", async () => {
+    const r = await recordUsage(file, run(), cfg(5000));
+    expect(r).toMatchObject({ total_tokens: 1000, cap: 5000, entry: { outcome: "ok" } });
+    expect(r.event).toBeUndefined();
+  });
+
+  it("counts every run of the work item, not just the last", async () => {
+    await recordUsage(file, run(), cfg(2500));
+    await recordUsage(file, run({ work_item: "#17" }), cfg(2500));
+    const second = await recordUsage(file, run({ stage: "fix", task: "fix round 1" }), cfg(2500));
+    expect(second.total_tokens).toBe(2000);
+    expect(second.event).toBeUndefined();
+    const third = await recordUsage(file, run({ stage: "review", task: "re-review" }), cfg(2500));
+    expect(third.total_tokens).toBe(3000);
+    expect(third.event).toBeDefined();
+  });
+
+  it("marks the run that hits the cap as cap-hit, and keeps a failed outcome", async () => {
+    const hit = await recordUsage(file, run({ tokens: { input: 900, output: 200 } }), cfg(1000));
+    expect(hit.entry.outcome).toBe("cap-hit");
+    const failed = await recordUsage(file, run({ outcome: "failed" }), cfg(1000));
+    expect(failed.entry.outcome).toBe("failed");
+    expect((await readUsage(file)).map((e) => e.outcome)).toEqual(["cap-hit", "failed"]);
+  });
+
+  it("escalates on a cap breach: the item blocks with cost-cap and raises an issue", async () => {
+    let item: WorkItem = { ...newWorkItem("#16"), state: "fixing", fix_rounds: 1 };
+    await recordUsage(file, run({ tokens: { input: 150_000, output: 20_000 } }), DEFAULT_CONFIG);
+    const r = await recordUsage(file, run({ stage: "fix", tokens: { input: 30_000, output: 5_000 } }), DEFAULT_CONFIG);
+    expect(r.event).toBeDefined();
+
+    const t = transition(item, r.event!, DEFAULT_CONFIG, NOW);
+    if (!t.ok) throw new Error(t.error);
+    item = t.item;
+    expect(item.state).toBe("blocked");
+    expect(item.blocked).toMatchObject({ reason: "cost-cap", notify: true, from: "fixing" });
+    expect(item.blocked?.detail).toContain("205000");
+
+    const issue = buildEscalationIssue(item);
+    expect(issue?.title).toContain("cost cap hit");
+  });
+
+  it("blocks but does not notify when on_cost_cap is off", async () => {
+    const config: FactoryConfig = {
+      ...cfg(100),
+      escalation: { ...DEFAULT_CONFIG.escalation, on_cost_cap: false },
+    };
+    const r = await recordUsage(file, run(), config);
+    const t = transition({ ...newWorkItem("#16"), state: "building" }, r.event!, config, NOW);
+    if (!t.ok) throw new Error(t.error);
+    expect(t.item.blocked).toMatchObject({ reason: "cost-cap", notify: false });
+  });
+});

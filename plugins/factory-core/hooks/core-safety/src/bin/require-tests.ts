@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-import { runHook } from "../run.js";
-import { requireTests } from "../tests-run.js";
+// Loads the hook lazily behind the fail-closed launcher, so a load failure blocks too.
+import { failClosed } from "../fail-closed.js";
 
-await runHook((input) => requireTests(input));
+await failClosed("require-tests", async () => {
+  const [{ runHook }, { requireTests }] = await Promise.all([import("../run.js"), import("../tests-run.js")]);
+  await runHook((input) => requireTests(input));
+});

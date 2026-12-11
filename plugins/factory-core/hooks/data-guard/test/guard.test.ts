@@ -3,15 +3,15 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { handle, writeLog, type HookInput } from "../src/guard.ts";
-import { parseClearance, globToRegExp, type GitShow } from "../src/exclusions.ts";
+import { handle, writeLog, type HookInput } from "../src/guard.js";
+import { parseClearance, globToRegExp, type GitShow } from "../src/exclusions.js";
 
 const samples = JSON.parse(
   readFileSync(new URL("./fixtures/synthetic/samples.json", import.meta.url), "utf8"),
 ) as { positive: Record<string, string> };
 const LIVE = `${samples.positive["email"]}\n${samples.positive["ni-number"]}\n`;
 const CLEAN = "export const answer = 42;\n";
-const cliPath = new URL("../src/cli.ts", import.meta.url).pathname;
+const cliPath = new URL("../dist/bin/data-guard.js", import.meta.url).pathname;
 
 let root: string;
 const noGit: GitShow = () => null;

@@ -2,7 +2,7 @@
 // test file itself holds no real-looking data.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ibanValid, luhnValid, nhsValid, scanText } from "../src/detectors.ts";
+import { ibanValid, luhnValid, nhsValid, scanText } from "../src/detectors.js";
 
 const samples = JSON.parse(
   readFileSync(new URL("./fixtures/synthetic/samples.json", import.meta.url), "utf8"),

@@ -11,9 +11,16 @@ Claude Code plugins have no install-time build step. Hooks are written in strict
 - `hooks.json` points only at `dist/**/*.js`. Hooks have **no runtime dependencies** (Node built-ins only), so `dist/` runs without `npm install`.
 - `npm run check` (and CI) runs `scripts/check-hooks-dist.mjs`, which rebuilds every package with a `tsconfig.build.json` into a temp folder. It fails if the committed `dist/` differs.
 
-## Known exception
-`hooks/data-guard` (#5) was merged before this decision and still runs `src/cli.ts` directly with type stripping. A follow-up ticket should add a `tsconfig.build.json` and a committed `dist/` to it, and point `hooks.json` at that. Until then the dist check skips it.
+## Safety hooks fail closed (amended 2026-12-11, #29)
+Claude Code blocks a tool call only on exit code 2. Any other exit, a crash before our code runs, or a hook timeout lets the action through. So every safety hook must fail closed:
+- Each `src/bin/*.ts` entry imports only `fail-closed.ts` (Node built-ins only) and loads the real hook with a dynamic `import()`. A module that won't load, or syntax an old Node can't parse, then still blocks.
+- The launcher blocks with exit 2 and a `[factory:<hook>] … Blocking to be safe` message on: load failure, thrown or async errors, unhandled rejections, any exit code other than 0 or 2, ending without a decision, and running past a 25s watchdog (under the 30s `hooks.json` timeout). The environment may shorten the watchdog (tests do), never lengthen it.
+- `hooks.json` runs every hook as `node "…" || exit 2`, so a missing or broken `node` also blocks. This needs a POSIX shell (Git Bash on Windows, which Claude Code uses there).
+- Every hook package keeps an identical copy of `fail-closed.ts` (a test checks this), and has tests that break its compiled `dist/` in each of these ways and assert exit 2.
+
+`hooks/data-guard` was the one package running `.ts` directly (needs Node 22.18+); it now ships `dist/` like the others (#29).
 
 ## Consequences
 - Every change to hook source must include the rebuilt `dist/` in the same commit, or CI fails.
 - Reviewers review `src/`. `dist/` is generated and should not be hand-edited.
+- A broken hook blocks all matching tool calls until fixed. That is deliberate: a blocked agent is recoverable, leaked live data is not.

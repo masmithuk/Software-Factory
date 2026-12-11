@@ -71,8 +71,10 @@ Agents are non-deterministic. The orchestrator is a plain program that reads str
 intake → planned → building → checks → review → fixing ⇄ checks
                                               ↘ ready → (human merge) → merged
 any state → blocked (escalated to human)
+blocked → building | checks | fixing (human resumes; fix-round counter reset or kept)
+blocked → abandoned (human closes it)
 ```
-Transitions are only made by the orchestrator.
+Transitions are only made by the orchestrator. Only a human leaves `blocked`, through a structured action on the `factory:blocked` issue (a label or closing it); an agent or comment text alone never does. Each resume or abandon is recorded in the item history and the provenance record (who, when, why).
 
 ## 5. The PR checks loop
 

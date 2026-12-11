@@ -160,6 +160,17 @@ export interface Provenance {
   merge_approver?: string;
   deferred?: string[];
   adrs?: string[];
+  /** Human resolutions of blocked escalations (#32). Copy from `WorkItem.resolutions`. */
+  resolutions?: {
+    action: "resume" | "abandon";
+    at: string;
+    by: string;
+    via: "label" | "issue-close";
+    reason: string;
+    blocked_reason: string;
+    to: "building" | "checks" | "fixing" | "abandoned";
+    fix_rounds?: "reset" | "keep";
+  }[];
 }
 
 // ---- usage ----

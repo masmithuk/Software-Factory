@@ -1,4 +1,4 @@
-// Work-item state machine and gate (#3). Design §4, §5, §7; ADR 0002.
+// Work-item state machine and gate (#3), resume from blocked (#32). Design §4, §5, §7; ADR 0002.
 // Only the orchestrator calls `transition`. Agents and checks hand over JSON;
 // this module validates it against the #4 contracts and decides by rule.
 import type { FactoryConfig } from "./config.js";
@@ -12,11 +12,14 @@ import {
 } from "./contracts.js";
 
 export const STATES = [
-  "intake", "planned", "building", "checks", "review", "fixing", "ready", "merged", "blocked",
+  "intake", "planned", "building", "checks", "review", "fixing", "ready", "merged", "blocked", "abandoned",
 ] as const;
 export type WorkState = (typeof STATES)[number];
 
-/** Allowed moves (design §4). Every non-terminal state may also go to `blocked`. */
+/**
+ * Allowed moves (design §4). Every open state may also go to `blocked`.
+ * `blocked` is left only by a human resolution (#32): resume or abandon.
+ */
 export const TRANSITIONS: Readonly<Record<WorkState, readonly WorkState[]>> = {
   intake: ["planned", "blocked"],
   planned: ["building", "blocked"],
@@ -26,8 +29,55 @@ export const TRANSITIONS: Readonly<Record<WorkState, readonly WorkState[]>> = {
   fixing: ["checks", "blocked"],
   ready: ["merged", "blocked"],
   merged: [],
-  blocked: [],
+  blocked: ["building", "checks", "fixing", "abandoned"],
+  abandoned: [],
 };
+
+/** Where a human may send a blocked item back to (#32). */
+export const RESUME_TARGETS = ["building", "checks", "fixing"] as const;
+export type ResumeTarget = (typeof RESUME_TARGETS)[number];
+
+/** Who acted. Only `human` may resolve a blocked item. */
+export interface Actor {
+  kind: "human" | "agent" | "bot";
+  /** Account name, e.g. a GitHub login. */
+  login: string;
+}
+
+/**
+ * How a resolution reached the orchestrator. `label` and `issue-close` are
+ * structured actions on the `factory:blocked` issue that GitHub attributes to an
+ * account. `comment` is free text: it never resolves an item on its own (#32).
+ */
+export const RESOLUTION_SOURCES = ["label", "issue-close", "comment"] as const;
+export type ResolutionSource = (typeof RESOLUTION_SOURCES)[number];
+export type AcceptedSource = Exclude<ResolutionSource, "comment">;
+const ACCEPTED_SOURCES: readonly ResolutionSource[] = ["label", "issue-close"] satisfies AcceptedSource[];
+
+/** A human's decision on a blocked item. Arrives as untrusted input; checked by rule. */
+export interface HumanResolution {
+  by: Actor;
+  via: ResolutionSource;
+  /** Why: shown in history and the provenance record. */
+  reason: string;
+}
+
+/**
+ * Record of a resolved block, kept on the item for the provenance record
+ * (who, when, why). Matches `resolutions[]` in provenance.schema.json.
+ */
+export interface ResolutionRecord {
+  action: "resume" | "abandon";
+  at: string;
+  by: string;
+  via: AcceptedSource;
+  reason: string;
+  /** Why the item had been blocked. */
+  blocked_reason: BlockReason;
+  to: ResumeTarget | "abandoned";
+  /** Resume only: what happened to the fix-round counter. */
+  fix_rounds?: "reset" | "keep";
+}
 
 export type BlockReason =
   | "no-acceptance-criteria"
@@ -52,9 +102,11 @@ export type WorkEvent =
   | { type: "fix_done"; result: unknown }
   | { type: "merged" }
   | { type: "guard_tripped"; guard: "data-guard" | "cost-cap"; detail: string }
-  | { type: "escalate"; detail: string };
+  | { type: "escalate"; detail: string }
+  | { type: "resume"; to: ResumeTarget; fix_rounds: "reset" | "keep"; resolution: HumanResolution }
+  | { type: "abandon"; resolution: HumanResolution };
 
-/** Which state each event may arrive in. Guards and escalations may arrive in any non-terminal state. */
+/** Which state each event may arrive in. Guards and escalations may arrive in any open state. */
 const EVENT_FROM: Readonly<Record<EventType, readonly WorkState[] | "any-open">> = {
   intake_checked: ["intake"],
   plan_ready: ["planned"],
@@ -65,6 +117,8 @@ const EVENT_FROM: Readonly<Record<EventType, readonly WorkState[] | "any-open">>
   merged: ["ready"],
   guard_tripped: "any-open",
   escalate: "any-open",
+  resume: ["blocked"],
+  abandon: ["blocked"],
 };
 
 export interface HistoryEntry {
@@ -89,6 +143,8 @@ export interface WorkItem {
    */
   rereview_files?: string[];
   blocked?: BlockedInfo;
+  /** Human resolutions of earlier blocks, oldest first (#32). For the provenance record. */
+  resolutions?: ResolutionRecord[];
   history: HistoryEntry[];
 }
 
@@ -116,6 +172,11 @@ export function newWorkItem(id: WorkItemId): WorkItem {
 
 export function isTerminal(state: WorkState): boolean {
   return TRANSITIONS[state].length === 0;
+}
+
+/** Work can still move on its own: not terminal and not waiting on a human. */
+export function isOpen(state: WorkState): boolean {
+  return !isTerminal(state) && state !== "blocked";
 }
 
 export function canTransition(from: WorkState, to: WorkState): boolean {
@@ -181,7 +242,7 @@ function ambiguous(item: WorkItem, config: FactoryConfig, detail: string, otherw
   return config.escalation.on_ambiguous_result ? { block: "ambiguous-result", detail, notify: true } : otherwise();
 }
 
-function decide(item: WorkItem, event: WorkEvent, config: FactoryConfig): Decision {
+function decide(item: WorkItem, event: WorkEvent, config: FactoryConfig, now: Date): Decision {
   const esc = config.escalation;
   switch (event.type) {
     case "intake_checked":
@@ -286,7 +347,82 @@ function decide(item: WorkItem, event: WorkEvent, config: FactoryConfig): Decisi
 
     case "escalate":
       return { block: "manual", detail: event.detail, notify: true };
+
+    case "resume":
+    case "abandon":
+      return resolve(item, event, now);
   }
+}
+
+const MAX_RESOLUTION_TEXT = 500;
+
+/** Check a resolution came from a human through a structured action. Returns an error, or undefined. */
+function checkResolution(r: unknown): string | undefined {
+  if (typeof r !== "object" || r === null) return "resolution missing";
+  const o = r as Partial<HumanResolution>;
+  const by = o.by as Partial<Actor> | undefined;
+  if (typeof by !== "object" || by === null || typeof by.login !== "string" || !by.login.trim()) {
+    return "resolution has no actor";
+  }
+  if (by.kind !== "human") return `only a human can resolve a blocked item (actor ${by.login} is ${String(by.kind)})`;
+  if (!(RESOLUTION_SOURCES as readonly unknown[]).includes(o.via)) return "resolution source not recognised";
+  if (!ACCEPTED_SOURCES.includes(o.via as ResolutionSource)) {
+    return `comment text alone cannot resolve a blocked item; ${by.login} must use a label or close the issue`;
+  }
+  if (typeof o.reason !== "string" || !o.reason.trim()) return "resolution needs a reason";
+  return undefined;
+}
+
+function oneLine(s: string): string {
+  const flat = s.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  return flat.length > MAX_RESOLUTION_TEXT ? `${flat.slice(0, MAX_RESOLUTION_TEXT - 1)}…` : flat;
+}
+
+/** A human resumes or abandons a blocked item (#32). Anything else is rejected, item unchanged. */
+function resolve(
+  item: WorkItem,
+  event: Extract<WorkEvent, { type: "resume" | "abandon" }>,
+  now: Date,
+): Decision {
+  const bad = checkResolution(event.resolution);
+  if (bad) return { reject: bad };
+  if (!item.blocked) return { reject: "blocked item has no block record" };
+
+  const res = event.resolution;
+  const login = oneLine(res.by.login);
+  const reason = oneLine(res.reason);
+  const base = { at: now.toISOString(), by: login, via: res.via as AcceptedSource, reason, blocked_reason: item.blocked.reason };
+
+  if (event.type === "abandon") {
+    const record: ResolutionRecord = { action: "abandon", ...base, to: "abandoned" };
+    return {
+      to: "abandoned",
+      note: `abandoned by ${login}: ${reason}`,
+      patch: { resolutions: [...(item.resolutions ?? []), record] },
+    };
+  }
+
+  if (!(RESUME_TARGETS as readonly unknown[]).includes(event.to)) {
+    return { reject: `cannot resume to ${String(event.to)}; allowed: ${RESUME_TARGETS.join(", ")}` };
+  }
+  if (event.fix_rounds !== "reset" && event.fix_rounds !== "keep") {
+    return { reject: "resume must say whether to reset or keep the fix-round counter" };
+  }
+  const record: ResolutionRecord = { action: "resume", ...base, to: event.to, fix_rounds: event.fix_rounds };
+  const kept = event.fix_rounds === "reset" ? 0 : item.fix_rounds;
+  // Entering `fixing` starts a fix round, as it does from checks or review.
+  const rounds = event.to === "fixing" ? kept + 1 : kept;
+  return {
+    to: event.to,
+    note: `resumed by ${login} (fix rounds ${event.fix_rounds}): ${reason}`,
+    patch: {
+      blocked: undefined,
+      // A person may have changed code by hand: the next review covers the whole change.
+      rereview_files: undefined,
+      fix_rounds: rounds,
+      resolutions: [...(item.resolutions ?? []), record],
+    },
+  };
 }
 
 /**
@@ -300,10 +436,10 @@ export function transition(
   now: Date = new Date(),
 ): TransitionResult {
   const allowedFrom = EVENT_FROM[event.type];
-  const accepted = allowedFrom === "any-open" ? !isTerminal(item.state) : allowedFrom.includes(item.state);
+  const accepted = allowedFrom === "any-open" ? isOpen(item.state) : allowedFrom.includes(item.state);
   if (!accepted) return { ok: false, error: `event ${event.type} not allowed in state ${item.state}` };
 
-  const d = decide(item, event, config);
+  const d = decide(item, event, config, now);
   if ("reject" in d) return { ok: false, error: d.reject };
 
   const to: WorkState = "block" in d ? "blocked" : d.to;

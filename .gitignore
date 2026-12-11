@@ -8,3 +8,6 @@ coverage/
 
 # Compiled hook dist/ is committed so plugins run without a build (ADR 0012)
 !plugins/*/hooks/*/dist/
+
+# Runtime usage log (#16): written by each run, never committed
+.factory/usage.jsonl

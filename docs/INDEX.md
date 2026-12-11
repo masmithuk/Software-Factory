@@ -1,0 +1,19 @@
+# Docs index
+
+Read this, then open only what your ticket names.
+
+| Doc | Covers | Read when |
+|---|---|---|
+| [design.md §1–2](design.md#1-purpose) | Principles, v1/v2 scope | Unsure whether something is in scope |
+| [design.md §3](design.md#3-editions) | Lite vs Enterprise | Work differs by edition |
+| [design.md §4](design.md#4-architecture) | Layers, orchestrator, state machine | Orchestrator or agent wiring |
+| [design.md §5](design.md#5-the-pr-checks-loop) | PR checks loop steps | Checks, review, fix, gate |
+| [design.md §6](design.md#6-risk-tiers) | Risk tiers | Tiering or review depth |
+| [design.md §7](design.md#7-escalation) | Escalation triggers, config example | Escalation or config |
+| [design.md §8](design.md#8-live-data-guard) | Live-data guard | Hooks, fixtures, test data |
+| [design.md §9](design.md#9-knowledge-and-recurrence-learning) | Knowledge loop, fingerprints, prevention ladder | Knowledge or recurrence |
+| [design.md §10](design.md#10-accountability-and-explainability) | Provenance, digest, explain | PR bodies, reports |
+| [design.md §11](design.md#11-cost-control) | Cost and context discipline | Anything that spends tokens |
+| [design.md §12–13](design.md#12-repository-layout) | Repo layout, releasing | Adding folders, versioning |
+| [design.md §14](design.md#14-v1-definition-of-done) | v1 done criteria | Evals, acceptance |
+| [decisions/](decisions/) | ADRs 0001–0010, one decision each | Ticket names a specific ADR |

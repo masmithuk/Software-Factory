@@ -12,8 +12,9 @@ risk:
   # Signals that bump a change up a tier.
   bump:
     max_changed_lines: 400     # more counted changed lines than this bumps the tier
-    # Lines in these files don't count towards max_changed_lines (path rules still apply).
-    size_exclude: ["**/test/**", "**/*.test.*", "**/fixtures/**"]
+    # Lines in these files (tests, fixtures, lockfiles) don't count towards max_changed_lines
+    # (path rules still apply; new_dependency still bumps for added packages).
+    size_exclude: ["**/test/**", "**/*.test.*", "**/fixtures/**", "**/package-lock.json"]
     high_paths_threshold: 2    # touching this many high-risk paths bumps the tier
     new_dependency: true       # adding a dependency bumps the tier
     migration: true            # adding a migration bumps the tier

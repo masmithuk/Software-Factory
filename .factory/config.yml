@@ -35,6 +35,9 @@ risk:
       - "templates/**/*.md"
   bump:
     max_changed_lines: 400
+    # Lockfile churn on dependency changes (seen in #18) doesn't count towards size (#48);
+    # new_dependency still bumps for added packages. Setting this replaces the default list.
+    size_exclude: ["**/test/**", "**/*.test.*", "**/fixtures/**", "**/package-lock.json"]
     high_paths_threshold: 2
     new_dependency: true
     migration: true

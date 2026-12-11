@@ -10,3 +10,4 @@ export * from "./contracts.js";
 export * from "./fingerprints.js";
 export * from "./state.js";
 export * from "./store.js";
+export * from "./risk.js";

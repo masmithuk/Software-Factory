@@ -1,0 +1,4 @@
+{"category":"null-handling","detail":"Optional value used before a presence check.","area":"demo-app","paths":["demo-app/src/basket.ts"],"fix_ref":"demo-fix-1","source":"review","date":"2026-10-02"}
+{"category":"style-rule","detail":"Inconsistent import order.","area":"demo-app","paths":["demo-app/src/basket.ts"],"source":"check","date":"2026-10-02"}
+{"category":"null-handling","detail":"Optional value used before a presence check.","area":"demo-app","paths":["demo-app/src/checkout.ts"],"fix_ref":"demo-fix-2","source":"review","date":"2026-10-20"}
+{"category":"null-handling","detail":"Optional field read without a fallback.","area":"demo-app","paths":["demo-app/src/receipt.ts"],"fix_ref":"demo-fix-3","source":"check","date":"2026-11-14"}

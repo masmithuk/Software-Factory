@@ -28,6 +28,13 @@ escalation:
 caps:
   max_tokens_per_task: 200000
 
+# Recurrence learning (design §9). Thresholds: weighted count 1 log, 2 note, 3+ prevention.
+recurrence:
+  weights:
+    security: 2      # one occurrence in a security category counts as this many
+    production: 2    # one occurrence touching risk.paths.high counts as this many
+  security_categories: [secret-like, live-data-like, injection, dep-risk]
+
 # haiku | sonnet | opus, or a full model id such as claude-sonnet-5-5
 models:
   classify: haiku

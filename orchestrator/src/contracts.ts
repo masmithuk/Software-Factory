@@ -11,6 +11,7 @@ import riskResult from "../schemas/risk-result.schema.json" with { type: "json" 
 import provenance from "../schemas/provenance.schema.json" with { type: "json" };
 import usageEntry from "../schemas/usage-entry.schema.json" with { type: "json" };
 import classifierResult from "../schemas/classifier-result.schema.json" with { type: "json" };
+import curatorResult from "../schemas/curator-result.schema.json" with { type: "json" };
 
 // ---- shared ----
 
@@ -183,6 +184,47 @@ export interface ClassifierResult {
   unclassified: CategoryProposal[];
 }
 
+// ---- knowledge curator (#14) ----
+
+export interface NoteProposal {
+  action: "add" | "confirm";
+  /** knowledge/<category>--<area>.md */
+  path: string;
+  category: Category;
+  area: string;
+  occurrences: number;
+  /** YYYY-MM-DD */
+  first_seen: string;
+  /** YYYY-MM-DD */
+  last_seen: string;
+}
+
+export interface RetireProposal {
+  path: string;
+  category: Category;
+  area?: string;
+  last_seen: string;
+  reason: string;
+}
+
+export interface PreventionCandidate {
+  category: Category;
+  area: string;
+  occurrences: number;
+  /** Security categories count double (design §9). */
+  weighted: number;
+  note_path: string;
+}
+
+export interface CuratorResult {
+  work_item: WorkItemId;
+  /** YYYY-MM-DD the curator ran. */
+  date: string;
+  notes: NoteProposal[];
+  retire: RetireProposal[];
+  prevention: PreventionCandidate[];
+}
+
 // ---- validation ----
 
 export interface ContractTypes {
@@ -193,6 +235,7 @@ export interface ContractTypes {
   provenance: Provenance;
   "usage-entry": UsageEntry;
   "classifier-result": ClassifierResult;
+  "curator-result": CuratorResult;
 }
 export type ContractName = keyof ContractTypes;
 
@@ -204,6 +247,7 @@ export const SCHEMAS: Record<ContractName, { $id: string }> = {
   provenance,
   "usage-entry": usageEntry,
   "classifier-result": classifierResult,
+  "curator-result": curatorResult,
 };
 export const CONTRACT_NAMES = Object.keys(SCHEMAS) as ContractName[];
 

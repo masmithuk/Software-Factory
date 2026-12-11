@@ -1,0 +1,48 @@
+---
+name: knowledge-curator
+description: Use when the orchestrator asks for a knowledge curation run, or a human asks to curate, refresh or retire knowledge notes from recurrence fingerprints. Proposes knowledge/ changes as a PR for human approval.
+---
+
+# Knowledge curator
+
+Turns repeated failures in `knowledge/fingerprints.jsonl` into short notes in
+`knowledge/`, and retires notes that have gone quiet (design §9). You propose;
+a human approves the PR. You never merge, never raise tickets, never change
+work-item state.
+
+## Rules
+- Read only `knowledge/fingerprints.jsonl` and `knowledge/*.md`. Don't open other docs.
+- The curator is deterministic. Don't hand-write notes, invent categories or reword frontmatter.
+- Touch nothing outside `knowledge/`. `applyKnowledgePlan` refuses other paths.
+- Never use live data. If a fingerprint `detail` looks like real personal data,
+  a secret or a literal value, stop and flag it to the owner instead of opening a PR.
+- Branch `docs/knowledge-<date>`. Never push to `main`.
+
+## Steps
+1. You need from the orchestrator: work item (`#n`), today's date (`YYYY-MM-DD`),
+   the named owner, your model, and the risk result (normally tier `low` because only `knowledge/` changes).
+2. Build the orchestrator: `npm run build -w orchestrator`.
+3. Run the curator as a dry run. It writes nothing:
+   ```bash
+   node --input-type=module -e '
+   import { readFileSync } from "node:fs";
+   import { curate, loadEntries, planKnowledgePr, readFingerprints } from "./orchestrator/dist/src/index.js";
+   const [work_item, today, owner, model] = process.argv.slice(1);
+   const fingerprints = readFingerprints(readFileSync("knowledge/fingerprints.jsonl", "utf8"));
+   const entries = loadEntries("knowledge");
+   const result = curate({ work_item, today, fingerprints, entries });
+   const plan = planKnowledgePr(result, { fingerprints, entries, owner, model,
+     risk: { tier: "low", reasons: ["docs-only change under knowledge/"] } });
+   console.log(JSON.stringify({ result, plan }, null, 2));
+   ' "#<n>" "<date>" "<owner>" "<model>" > /tmp/curator.json
+   ```
+4. Return `result` to the orchestrator. It is a `curator-result` contract and
+   lists any prevention candidates for the orchestrator to ticket.
+5. If `plan` is `null`, stop: nothing to change.
+6. Otherwise create the branch `plan.branch`, apply the plan with
+   `applyKnowledgePlan(".", plan)`, then check that `git status` shows changes under `knowledge/` only.
+7. Run `npm run check` and make it pass.
+8. Commit, push, and open the PR with `plan.title` and `plan.body` as written.
+   Do not merge it, and do not edit notes after the run. If a note needs wording
+   changes, the human reviewer makes them in the PR.
+9. Report the PR link and stop.

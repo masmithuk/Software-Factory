@@ -8,6 +8,7 @@ import {
   validateJsonl,
   type CheckResults,
   type ClassifierResult,
+  type CuratorResult,
   type ContractName,
   type ContractTypes,
   type FixerResult,
@@ -111,6 +112,34 @@ const classified: ClassifierResult = {
   ],
 };
 
+const curated: CuratorResult = {
+  work_item: "#14",
+  date: "2026-12-11",
+  notes: [
+    {
+      action: "add",
+      path: "knowledge/null-handling--orchestrator.md",
+      category: "null-handling",
+      area: "orchestrator",
+      occurrences: 2,
+      first_seen: "2026-12-01",
+      last_seen: "2026-12-05",
+    },
+  ],
+  retire: [
+    {
+      path: "knowledge/style-rule--orchestrator.md",
+      category: "style-rule",
+      area: "orchestrator",
+      last_seen: "2026-07-15",
+      reason: "no matching fingerprint for more than 90 days",
+    },
+  ],
+  prevention: [
+    { category: "null-handling", area: "orchestrator", occurrences: 3, weighted: 3, note_path: "knowledge/null-handling--orchestrator.md" },
+  ],
+};
+
 const valid: { [N in ContractName]: ContractTypes[N] } = {
   "reviewer-findings": findings,
   "fixer-result": fixer,
@@ -119,6 +148,7 @@ const valid: { [N in ContractName]: ContractTypes[N] } = {
   provenance: prov,
   "usage-entry": usage,
   "classifier-result": classified,
+  "curator-result": curated,
 };
 
 describe("contracts", () => {
@@ -193,6 +223,12 @@ describe("contracts", () => {
     const noSummary: Partial<Provenance> = { ...prov };
     delete noSummary.summary;
     expect(validate("provenance", noSummary).ok).toBe(false);
+  });
+
+  it("curator result only touches knowledge/ markdown files", () => {
+    const bad = structuredClone(curated) as unknown as { notes: { path: string }[] };
+    bad.notes[0]!.path = "src/app.ts";
+    expect(validate("curator-result", bad).ok).toBe(false);
   });
 
   it("usage rejects negative tokens and bad timestamps", () => {

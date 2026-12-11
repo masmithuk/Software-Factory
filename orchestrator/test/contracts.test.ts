@@ -7,6 +7,7 @@ import {
   validate,
   validateJsonl,
   type CheckResults,
+  type ClassifierResult,
   type ContractName,
   type ContractTypes,
   type FixerResult,
@@ -99,6 +100,17 @@ const usage: UsageEntry = {
   outcome: "ok",
 };
 
+const classified: ClassifierResult = {
+  work_item: "#4",
+  model: "haiku",
+  classifications: [
+    { failure_id: "F1", category: "null-handling", detail: "unchecked optional access", area: "orchestrator" },
+  ],
+  unclassified: [
+    { failure_id: "F2", proposed_category: "i18n-string", rationale: "Hard-coded user-facing text." },
+  ],
+};
+
 const valid: { [N in ContractName]: ContractTypes[N] } = {
   "reviewer-findings": findings,
   "fixer-result": fixer,
@@ -106,6 +118,7 @@ const valid: { [N in ContractName]: ContractTypes[N] } = {
   "risk-result": risk,
   provenance: prov,
   "usage-entry": usage,
+  "classifier-result": classified,
 };
 
 describe("contracts", () => {

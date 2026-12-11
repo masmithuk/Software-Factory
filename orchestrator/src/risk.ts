@@ -94,11 +94,22 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
   }
 
   // 2. Bump signals. Any number of them raises the tier by one, capped at high.
+  // Lines in `size_exclude` files (tests, fixtures) don't count towards the size bump.
   const changedLines =
     input.changed_lines ?? input.files.reduce((sum, f) => sum + (f.changed_lines ?? 0), 0);
+  const excludedLines = input.files
+    .filter((f) => bump.size_exclude.some((g) => matchesGlob(f.path, g)))
+    .reduce((sum, f) => sum + (f.changed_lines ?? 0), 0);
+  const countedLines = Math.max(0, changedLines - excludedLines);
   const signals: RiskReason[] = [];
-  if (changedLines > bump.max_changed_lines) {
-    signals.push({ kind: "large-change", detail: `${changedLines} changed lines > ${bump.max_changed_lines}` });
+  if (countedLines > bump.max_changed_lines) {
+    signals.push({
+      kind: "large-change",
+      detail:
+        excludedLines > 0
+          ? `${countedLines} counted lines > ${bump.max_changed_lines} (${changedLines} changed, ${excludedLines} excluded by size_exclude)`
+          : `${changedLines} changed lines > ${bump.max_changed_lines}`,
+    });
   }
   if (highPaths.length >= bump.high_paths_threshold) {
     signals.push({
@@ -148,7 +159,14 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
     if (raised) tier = llm.tier;
   }
 
-  return { work_item: input.work_item, tier, base_tier: base, reasons, changed_lines: changedLines };
+  return {
+    work_item: input.work_item,
+    tier,
+    base_tier: base,
+    reasons,
+    changed_lines: changedLines,
+    counted_lines: countedLines,
+  };
 }
 
 /** Records the work item's tier for the protected-paths hook (ADR 0011). Orchestrator only. */

@@ -95,7 +95,7 @@ Three tiers: **low**, **medium**, **high**. Computed deterministically.
 
 Inputs (configured per repo in `.factory/config.yml`):
 - **Path rules**, e.g. `docs/**` → low; `auth/**`, `infra/**`, `**/migrations/**` → high.
-- **Signals that bump up a tier:** PR > ~400 changed lines; touches ≥2 high-risk paths; adds a dependency; contains a migration; uses security-sensitive APIs.
+- **Signals that bump up a tier:** PR > ~400 changed lines (lines in tests and fixtures, `risk.bump.size_exclude`, don't count; the risk result lists total and counted lines; path rules still apply to excluded files); touches ≥2 high-risk paths; adds a dependency; contains a migration; uses security-sensitive APIs.
 - **Unknown paths default to medium.**
 - An LLM may **suggest raising** a tier. It may never lower one.
 
@@ -129,6 +129,7 @@ risk:
     high: ["auth/**", "infra/**", "**/migrations/**"]
   bump:
     max_changed_lines: 400
+    size_exclude: ["**/test/**", "**/*.test.*", "**/fixtures/**"]
     high_paths_threshold: 2
     new_dependency: true
     migration: true

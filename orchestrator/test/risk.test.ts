@@ -129,6 +129,73 @@ describe("bump signals", () => {
   });
 });
 
+describe("size_exclude (tests and fixtures don't count towards size)", () => {
+  type F = [path: string, lines: number];
+  const sized = (...fs: F[]) => fs.map(([path, changed_lines]) => ({ path, changed_lines }));
+  const SRC: F = ["src/a.ts", 100];
+
+  // Each row: changed files, optional size_exclude override, optional total, then expected total, counted and tier.
+  it.each<[string, F[], string[] | undefined, number | undefined, number, number, RiskTier]>([
+    ["test/ folder excluded", [SRC, ["src/test/a.ts", 350]], undefined, undefined, 450, 100, "medium"],
+    ["root test/ folder excluded", [SRC, ["test/a.ts", 350]], undefined, undefined, 450, 100, "medium"],
+    ["*.test.* excluded", [SRC, ["src/a.test.ts", 350]], undefined, undefined, 450, 100, "medium"],
+    ["fixtures/ excluded", [SRC, ["src/test-data/fixtures/x.json", 350]], undefined, undefined, 450, 100, "medium"],
+    ["only tests and fixtures", [["src/test/a.ts", 300], ["fixtures/b.json", 300]], undefined, undefined, 600, 0, "medium"],
+    ["counted lines alone over the limit", [["src/a.ts", 401], ["src/test/a.ts", 100]], undefined, undefined, 501, 401, "high"],
+    ["exactly the limit once tests are excluded", [["src/a.ts", 400], ["src/test/a.ts", 100]], undefined, undefined, 500, 400, "medium"],
+    ["test-like names outside the globs count", [SRC, ["src/testing/a.ts", 350]], undefined, undefined, 450, 450, "high"],
+    ["empty list counts everything", [SRC, ["src/test/a.ts", 350]], [], undefined, 450, 450, "high"],
+    ["custom globs replace the defaults", [SRC, ["src/test/a.ts", 350]], ["**/*.snap"], undefined, 450, 450, "high"],
+    ["custom globs exclude their matches", [SRC, ["src/__snapshots__/a.snap", 350]], ["**/*.snap"], undefined, 450, 100, "medium"],
+    ["given total minus excluded files", [SRC, ["src/test/a.ts", 350]], undefined, 500, 500, 150, "medium"],
+    ["excluded lines never take counted below 0", [["src/test/a.ts", 350]], undefined, 100, 100, 0, "medium"],
+  ])("%s", (_, fs, size_exclude, changed_lines, total, counted, tier) => {
+    const config = size_exclude ? withBump({ size_exclude }) : DEFAULT_CONFIG;
+    const r = computeRisk(input({ files: sized(...fs), ...(changed_lines !== undefined ? { changed_lines } : {}) }), config);
+    expect(r.changed_lines).toBe(total);
+    expect(r.counted_lines).toBe(counted);
+    expect(r.tier).toBe(tier);
+    expect(kinds(r).includes("large-change")).toBe(counted > 400);
+  });
+
+  it("defaults to tests and fixtures", () => {
+    expect(DEFAULT_CONFIG.risk.bump.size_exclude).toEqual(["**/test/**", "**/*.test.*", "**/fixtures/**"]);
+  });
+
+  it("large-change detail shows both counted and total lines", () => {
+    const r = computeRisk(input({ files: sized(["src/a.ts", 450], ["src/test/a.ts", 200]) }), DEFAULT_CONFIG);
+    expect(r.reasons.find((x) => x.kind === "large-change")?.detail).toBe(
+      "450 counted lines > 400 (650 changed, 200 excluded by size_exclude); bumps medium -> high",
+    );
+  });
+
+  it("large-change detail is unchanged when nothing is excluded", () => {
+    const r = computeRisk(input({ files: sized(["src/a.ts", 450]) }), DEFAULT_CONFIG);
+    expect(r.reasons.find((x) => x.kind === "large-change")?.detail).toBe("450 changed lines > 400; bumps medium -> high");
+  });
+
+  it("excluded paths still set the tier through path rules", () => {
+    const config: FactoryConfig = {
+      ...DEFAULT_CONFIG,
+      risk: { ...DEFAULT_CONFIG.risk, paths: { ...DEFAULT_CONFIG.risk.paths, high: ["**/fixtures/**"] } },
+    };
+    const r = computeRisk(input({ files: sized(["docs/a.txt", 10], ["src/fixtures/x.json", 500]) }), config);
+    expect(r.counted_lines).toBe(10);
+    expect(r.base_tier).toBe("high");
+    expect(kinds(r)).not.toContain("large-change");
+  });
+
+  it("excluded paths still count towards high_paths_threshold", () => {
+    const r = computeRisk(input({ files: sized(["auth/test/a.ts", 5], ["infra/test/b.ts", 5]) }), DEFAULT_CONFIG);
+    expect(kinds(r)).toContain("multiple-high-risk-paths");
+  });
+
+  it("the result with counted lines matches the risk-result contract", () => {
+    const r = computeRisk(input({ files: sized(SRC, ["src/test/a.ts", 350]) }), DEFAULT_CONFIG);
+    expect(validate("risk-result", r)).toMatchObject({ ok: true });
+  });
+});
+
 describe("LLM suggestion", () => {
   it.each<[RiskTier, RiskTier, RiskTier]>([
     ["low", "medium", "medium"],

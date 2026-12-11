@@ -32,6 +32,11 @@
         }
       }
     },
-    "changed_lines": { "type": "integer", "minimum": 0 }
+    "changed_lines": { "description": "All changed lines in the change.", "type": "integer", "minimum": 0 },
+    "counted_lines": {
+      "description": "Changed lines that count towards the size bump, i.e. excluding risk.bump.size_exclude paths.",
+      "type": "integer",
+      "minimum": 0
+    }
   }
 }

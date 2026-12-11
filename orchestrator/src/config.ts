@@ -19,6 +19,8 @@ export interface FactoryConfig {
     paths: { low: string[]; high: string[] };
     bump: {
       max_changed_lines: number;
+      /** Globs whose changed lines don't count towards `max_changed_lines`. Path rules still apply to them. */
+      size_exclude: string[];
       high_paths_threshold: number;
       new_dependency: boolean;
       migration: boolean;
@@ -62,6 +64,7 @@ export const DEFAULT_CONFIG: FactoryConfig = {
     },
     bump: {
       max_changed_lines: 400,
+      size_exclude: ["**/test/**", "**/*.test.*", "**/fixtures/**"],
       high_paths_threshold: 2,
       new_dependency: true,
       migration: true,
@@ -180,7 +183,13 @@ const SHAPE: Shape = {
   edition: oneOf(EDITIONS),
   risk: {
     paths: { low: globList, high: globList },
-    bump: { max_changed_lines: positiveInt, high_paths_threshold: positiveInt, new_dependency: bool, migration: bool },
+    bump: {
+      max_changed_lines: positiveInt,
+      size_exclude: globList,
+      high_paths_threshold: positiveInt,
+      new_dependency: bool,
+      migration: bool,
+    },
   },
   escalation: {
     max_fix_rounds: positiveInt,

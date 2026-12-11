@@ -136,7 +136,10 @@ export interface RiskResult {
   tier: RiskTier;
   base_tier: RiskTier;
   reasons: RiskReason[];
+  /** All changed lines in the change. */
   changed_lines?: number;
+  /** Changed lines that count towards the size bump (excludes `risk.bump.size_exclude`). */
+  counted_lines?: number;
 }
 
 // ---- provenance ----

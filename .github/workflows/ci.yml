@@ -24,3 +24,4 @@ jobs:
       - run: npm test
       - run: npm run validate:plugins
       - run: npm run check:claude-md
+      - run: npm run check:hooks-dist

@@ -15,9 +15,10 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
     "validate:plugins": "node scripts/validate-plugins.mjs",
-    "check": "npm run lint && npm run typecheck && npm test && npm run validate:plugins && npm run check:claude-md && npm run check:hooks-dist",
+    "check": "npm run lint && npm run typecheck && npm test && npm run validate:plugins && npm run check:claude-md && npm run check:hooks-dist && npm run check:orchestrator-entry",
     "check:claude-md": "node scripts/check-claude-md.mjs",
-    "check:hooks-dist": "node scripts/check-hooks-dist.mjs"
+    "check:hooks-dist": "node scripts/check-hooks-dist.mjs",
+    "check:orchestrator-entry": "node scripts/check-orchestrator-entry.mjs"
   },
   "devDependencies": {
     "eslint": "^10.16.0",

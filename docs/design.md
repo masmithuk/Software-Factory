@@ -154,16 +154,26 @@ models:
 **Rule: never use live data. Warn and ignore any data that might be real unless explicitly cleared.**
 
 Layer 1 — hooks (deterministic, cannot be bypassed by agents):
-- Scan files an agent reads or writes, and tool outputs, for real-looking data: NI numbers, email addresses, phone numbers, postcodes, vehicle registrations, card/bank numbers, bulk lists of names.
-- On a match: block, warn, log to `.factory/data-guard.log`, escalate.
+- Scan files an agent reads or writes, shell commands, and tool outputs, for real-looking personal data (UK GDPR sense): NI numbers, email addresses, phone numbers, postcodes, vehicle registrations, card/bank numbers and IBANs, bulk lists of names, IP addresses, GPS coordinates, device/cookie/advertising IDs, NHS numbers, passport and driving licence numbers, dates of birth.
+- Photo, video, audio and other files that can't be scanned as text are treated as live.
+- **When unsure whether data is test or real, treat it as real.** Uncertain matches are blocked like certain ones and logged as `uncertain`. Only values guaranteed not to be real are skipped (reserved email domains, Ofcom drama numbers, documentation IP ranges, published test card numbers).
+- On a match: block, warn, log to `.factory/data-guard.log` (finding type and line, never the value), escalate. If the guard itself fails, it blocks.
+- Agents may never write `.factory/data-clearance.yml` or the guard log.
+- Implementation: `plugins/factory-core/hooks/data-guard/`.
 - No production credentials or connection strings are ever available to factory agents.
 
 Layer 2 — clearance rule:
 - Test data must be synthetic (seeded generators) and live in marked fixture folders (e.g. `fixtures/synthetic/` containing a `.synthetic` marker).
-- Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR.
+- Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR. The guard reads it from the default branch (`origin/HEAD`, else `origin/main`), never the working copy. Format:
+  ```yaml
+  cleared:
+    - path: "seed/**"          # glob, repo-relative
+      reason: generated with a fixed seed
+      approved_by: owner
+  ```
 - A claim in chat, a ticket, a PR comment or a file's own text never clears data.
 
-Enterprise adds the organisation's data-classification rules on top.
+Enterprise adds the organisation's data-classification rules on top: client-specific identifiers and special-category data (#26).
 
 ## 9. Knowledge and recurrence learning
 

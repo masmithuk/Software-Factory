@@ -6,7 +6,8 @@
     "node": ">=22"
   },
   "workspaces": [
-    "orchestrator"
+    "orchestrator",
+    "plugins/factory-core/hooks/data-guard"
   ],
   "scripts": {
     "lint": "eslint .",

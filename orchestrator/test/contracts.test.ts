@@ -49,7 +49,7 @@ const fixer: FixerResult = {
   model: "sonnet",
   round: 1,
   revision: "9cc3d22",
-  outcomes: [{ finding_id: "F1", status: "fixed", known_fix_ref: "knowledge/null-guard.md" }],
+  outcomes: [{ finding_id: "F1", status: "fixed", known_fix_ref: "knowledge/null-guard.md", known_fix_match: "exact" }],
   changed_files: ["orchestrator/src/example.ts"],
 };
 

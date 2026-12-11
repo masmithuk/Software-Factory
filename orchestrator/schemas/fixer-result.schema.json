@@ -21,13 +21,21 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["finding_id", "status"],
+        "dependencies": {
+          "known_fix_ref": ["known_fix_match"],
+          "known_fix_match": ["known_fix_ref"]
+        },
         "properties": {
           "finding_id": { "type": "string", "minLength": 1 },
           "status": { "enum": ["fixed", "skipped", "deferred", "disputed"] },
           "known_fix_ref": {
-            "description": "fix_ref from the fingerprint store when a known fix was applied.",
+            "description": "fix_ref from the fingerprint store when a known fix was used (#11).",
             "type": "string",
             "minLength": 1
+          },
+          "known_fix_match": {
+            "description": "How the known fix matched: exact = same category and area; hint = same category, another area, used only as a guide (#11).",
+            "enum": ["exact", "hint"]
           },
           "note": { "type": "string" }
         }

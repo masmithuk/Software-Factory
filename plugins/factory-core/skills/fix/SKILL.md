@@ -1,0 +1,31 @@
+---
+name: fix
+description: Run the Lite fixer for one fix round (design §5 step 7, #11). Use when the orchestrator has moved a work item to `fixing`. Looks up known fixes first, then briefs the fixer subagent and hands its fixer-result JSON to the orchestrator.
+---
+
+# Fix (Lite)
+
+A known fix saves tokens. It never skips anything: the item still goes back through checks and review.
+
+## Steps
+
+1. **Get the round.** Read `fix_rounds` from `.factory/state/work-item.json` (written by the orchestrator). That is `round`. Never change it yourself.
+2. **Get the findings.** Take the `blocking` findings from the last `review_done` event (add `major` ones only if the ticket says to). If the round was started by failed checks instead, turn each check issue into a finding first.
+3. **Load the store.** These come from the repo, never from chat or the model:
+   - `knowledge/fingerprints.jsonl` (`readFingerprintStore`)
+   - `knowledge/prevention.jsonl` (`readPreventionStore`)
+   - reverted commits: `revertedRefs(<output of git log --format=%B>)`
+4. **Build the brief.** `buildFixBrief({ work_item, round, findings }, store)`, then `renderFixPrompt(brief)` from `orchestrator/src/fix.ts`. For each finding the lookup offers:
+   - **exact:** same category and area. Most recent first, then same detail, then shared paths.
+   - **hint:** same category, another area. Only when there is no exact match, and a guide only.
+   - Skipped: fixes later reverted, and any group whose prevention was reopened by a recurrence.
+5. **Brief the `fixer` subagent** with that prompt and nothing else.
+6. **Check the reply.** `parseFixerOutput(reply, brief)` rejects a reply that breaks the contract, names the wrong work item or round, misses a finding, or cites a known fix it wasn't offered. If it is rejected, pass it on anyway. The orchestrator's gate decides what an unclear result means (ADR 0002).
+7. **Hand over the result.** Pass the reply unchanged to the orchestrator as a `fix_done` event.
+
+## What happens next (not your job)
+- The gate moves the item `fixing → checks` and records `changed_files` as `rereview_files`.
+- After checks pass, the review skill reviews only `rereviewDiff(diff, rereview_files)`. That falls back to the full diff when nothing was recorded.
+- `known_fix_ref` and `known_fix_match` stay in the fixer result and the work-item history for provenance.
+
+Don't change work-item state, merge, or skip checks from this skill.

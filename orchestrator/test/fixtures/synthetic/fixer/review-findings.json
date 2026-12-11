@@ -1,0 +1,41 @@
+{
+  "work_item": "#11",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": ["demo-app/src/checkout.ts", "demo-app/src/format.ts", "demo-app/src/labels.ts"],
+  "findings": [
+    {
+      "id": "R1",
+      "severity": "blocking",
+      "file": "demo-app/src/checkout.ts",
+      "line": 5,
+      "category": "null-handling",
+      "message": "discount is optional but is read without a check, so a basket with no discount throws.",
+      "fingerprint_candidate": {
+        "category": "null-handling",
+        "detail": "Optional value used before a presence check",
+        "area": "demo-app",
+        "paths": ["demo-app/src/checkout.ts"],
+        "source": "review",
+        "date": "2026-12-11"
+      }
+    },
+    {
+      "id": "R2",
+      "severity": "blocking",
+      "file": "demo-app/src/labels.ts",
+      "line": 2,
+      "category": "a11y-label",
+      "message": "Icon-only button has no accessible name, so screen readers announce nothing useful.",
+      "fingerprint_candidate": {
+        "category": "a11y-label",
+        "detail": "Icon-only button has no accessible name",
+        "area": "demo-app",
+        "paths": ["demo-app/src/labels.ts"],
+        "source": "review",
+        "date": "2026-12-11"
+      }
+    }
+  ]
+}

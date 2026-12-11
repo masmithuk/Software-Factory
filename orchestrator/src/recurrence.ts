@@ -98,7 +98,7 @@ export function occurrenceWeight(fp: Fingerprint, config: WeightConfig): number 
 const ACTION_ORDER: Record<RecurrenceAction, number> = { reopen: 0, prevention: 1, note: 2, log: 3, watching: 4 };
 
 /** Latest landed record per group; on the same date the higher rung wins. */
-function latestPrevention(records: readonly PreventionRecord[]): Map<string, PreventionRecord> {
+export function latestPrevention(records: readonly PreventionRecord[]): Map<string, PreventionRecord> {
   const latest = new Map<string, PreventionRecord>();
   for (const r of records) {
     const key = groupKey(r.category, r.area);

@@ -77,7 +77,10 @@ export interface ReviewerFindings {
 export interface FixOutcome {
   finding_id: string;
   status: "fixed" | "skipped" | "deferred" | "disputed";
+  /** fix_ref from the fingerprint store when a known fix was used. Always paired with `known_fix_match`. */
   known_fix_ref?: string;
+  /** exact = same category and area; hint = same category, another area (#11). */
+  known_fix_match?: "exact" | "hint";
   note?: string;
 }
 

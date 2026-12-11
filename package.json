@@ -8,7 +8,8 @@
   "workspaces": [
     "orchestrator",
     "plugins/factory-core/hooks/data-guard",
-    "plugins/factory-core/hooks/core-safety"
+    "plugins/factory-core/hooks/core-safety",
+    "evals"
   ],
   "scripts": {
     "lint": "eslint .",

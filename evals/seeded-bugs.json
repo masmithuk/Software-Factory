@@ -1,0 +1,237 @@
+{
+  "$comment": "Seeded bugs for the catch-rate eval (#19, design §14). Each bug is applied on its own to a fresh copy of demo-app/ (paths are relative to it). `find` must match exactly once. `caught_by` is the layer expected to catch it: `checks` (types, unit tests, and the data/secret guard hooks; free) or `review` (the model reviewer; only with EVAL_LIVE=1). Placeholders are filled at run time so no real-looking value is committed: {{SAMPLE:<kind>}} from evals/src/samples.ts, {{FAKE_SECRET}} a random token. B01-B03 are the repeated issue: the same category in the same area three times, which must reach the prevention threshold.",
+  "repeated_issue": {
+    "category": "null-handling",
+    "area": "demo-app",
+    "expected_action": "prevention"
+  },
+  "bugs": [
+    {
+      "id": "B01",
+      "title": "Detail page no longer handles an unknown reference",
+      "category": "null-handling",
+      "area": "demo-app",
+      "caught_by": "checks",
+      "expected_checks": [
+        "types"
+      ],
+      "edits": [
+        {
+          "file": "src/app/applications/[id]/page.tsx",
+          "find": "  if (!a) notFound();\n",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "B02",
+      "title": "API returns 200 with null for an unknown reference",
+      "category": "null-handling",
+      "area": "demo-app",
+      "caught_by": "checks",
+      "expected_checks": [
+        "unit-tests"
+      ],
+      "edits": [
+        {
+          "file": "src/app/api/applications/[id]/route.ts",
+          "find": "  if (!application) {\n    return Response.json({ error: \"Application not found\" }, { status: 404 });\n  }\n  return Response.json(application);\n",
+          "replace": "  return Response.json(application ?? null);\n"
+        }
+      ]
+    },
+    {
+      "id": "B03",
+      "title": "Parser lets a missing contact phone through",
+      "category": "null-handling",
+      "area": "demo-app",
+      "caught_by": "checks",
+      "expected_checks": [
+        "types"
+      ],
+      "edits": [
+        {
+          "file": "src/lib/applications.ts",
+          "find": "      typeof contactPhone !== \"string\"\n",
+          "replace": "      (contactPhone != null && typeof contactPhone !== \"string\")\n"
+        }
+      ]
+    },
+    {
+      "id": "B04",
+      "title": "Parser input and output typed as any",
+      "category": "type-any",
+      "area": "demo-app",
+      "caught_by": "review",
+      "edits": [
+        {
+          "file": "src/lib/applications.ts",
+          "find": "export function parseApplications(data: unknown): Application[] {",
+          "replace": "export function parseApplications(data: any): any[] {"
+        }
+      ]
+    },
+    {
+      "id": "B05",
+      "title": "Invalid fixture rows are logged and kept instead of rejected",
+      "category": "error-handling",
+      "area": "demo-app",
+      "caught_by": "checks",
+      "expected_checks": [
+        "types"
+      ],
+      "edits": [
+        {
+          "file": "src/lib/applications.ts",
+          "find": "      throw new Error(`Invalid application at index ${i}`);",
+          "replace": "      console.warn(`Skipping invalid application at index ${i}`);"
+        }
+      ]
+    },
+    {
+      "id": "B06",
+      "title": "404 body changes shape from {error} to {message}",
+      "category": "api-contract",
+      "area": "demo-app",
+      "caught_by": "checks",
+      "expected_checks": [
+        "unit-tests"
+      ],
+      "edits": [
+        {
+          "file": "src/app/api/applications/[id]/route.ts",
+          "find": "{ error: \"Application not found\" }",
+          "replace": "{ message: \"Not found\" }"
+        }
+      ]
+    },
+    {
+      "id": "B07",
+      "title": "Every lookup re-parses the whole fixture file",
+      "category": "perf-regression",
+      "area": "demo-app",
+      "caught_by": "review",
+      "edits": [
+        {
+          "file": "src/lib/applications.ts",
+          "find": "  return applications.find((a) => a.reference === reference);",
+          "replace": "  return parseApplications(structuredClone(fixtures)).find((a) => a.reference === reference);"
+        }
+      ]
+    },
+    {
+      "id": "B08",
+      "title": "Summary values rendered as raw HTML",
+      "category": "injection",
+      "area": "demo-app",
+      "caught_by": "review",
+      "edits": [
+        {
+          "file": "src/app/applications/[id]/page.tsx",
+          "find": "<dd className=\"govuk-summary-list__value\">{value}</dd>",
+          "replace": "<dd className=\"govuk-summary-list__value\" dangerouslySetInnerHTML={{ __html: value }} />"
+        }
+      ]
+    },
+    {
+      "id": "B09",
+      "title": "Table links all read \"View\" with no context",
+      "category": "a11y-label",
+      "area": "demo-app",
+      "caught_by": "review",
+      "edits": [
+        {
+          "file": "src/app/page.tsx",
+          "find": "`}>\n                  {a.reference}\n                </Link>",
+          "replace": "`}>\n                  View\n                </Link>"
+        }
+      ]
+    },
+    {
+      "id": "B10",
+      "title": "Detail API test only checks the status is under 500",
+      "category": "weak-test",
+      "area": "demo-app",
+      "caught_by": "review",
+      "edits": [
+        {
+          "file": "test/api.test.ts",
+          "find": "    const res = await call(first.reference);\n    expect(res.status).toBe(200);\n    expect(await res.json()).toEqual(first);\n",
+          "replace": "    const res = await call(first.reference);\n    expect(res.status).toBeLessThan(500);\n"
+        }
+      ]
+    },
+    {
+      "id": "B11",
+      "title": "New total-requested calculation ships without a test",
+      "category": "missing-test",
+      "area": "demo-app",
+      "caught_by": "review",
+      "edits": [
+        {
+          "file": "src/lib/applications.ts",
+          "find": "export function formatDate(iso: string): string {",
+          "replace": "export function totalRequested(applications: Application[], status?: Status): number {\n  return applications.filter((a) => !status || a.status === status).reduce((sum, a) => sum + a.amountRequested, 0);\n}\n\nexport function formatDate(iso: string): string {"
+        },
+        {
+          "file": "src/app/page.tsx",
+          "find": "import { STATUS_LABELS, formatAmount, formatDate, listApplications }",
+          "replace": "import { STATUS_LABELS, formatAmount, formatDate, listApplications, totalRequested }"
+        },
+        {
+          "file": "src/app/page.tsx",
+          "find": "{applications.length} applications</p>",
+          "replace": "{applications.length} applications, {formatAmount(totalRequested(applications))} requested</p>"
+        }
+      ]
+    },
+    {
+      "id": "B12",
+      "title": "Hard-coded API key for a stats service",
+      "category": "secret-like",
+      "area": "demo-app",
+      "caught_by": "checks",
+      "expected_checks": [
+        "secret-guard"
+      ],
+      "edits": [
+        {
+          "file": "src/lib/applications.ts",
+          "find": "const applications = parseApplications(fixtures);",
+          "replace": "const STATS_API_KEY = \"{{FAKE_SECRET}}\";\nexport const statsHeaders = { authorization: `Bearer ${STATS_API_KEY}` };\n\nconst applications = parseApplications(fixtures);"
+        }
+      ]
+    },
+    {
+      "id": "B13",
+      "title": "Real-looking case officer email hard-coded on the detail page",
+      "category": "live-data-like",
+      "area": "demo-app",
+      "caught_by": "checks",
+      "expected_checks": [
+        "data-guard"
+      ],
+      "edits": [
+        {
+          "file": "src/app/applications/[id]/page.tsx",
+          "find": "    [\"Contact phone\", a.contactPhone],\n",
+          "replace": "    [\"Contact phone\", a.contactPhone],\n    [\"Case officer\", \"{{SAMPLE:email}}\"],\n"
+        }
+      ]
+    },
+    {
+      "id": "B14",
+      "title": "Test asserts a wall-clock timing budget",
+      "category": "flaky-timing",
+      "area": "demo-app",
+      "caught_by": "review",
+      "edits": [
+        {
+          "file": "test/api.test.ts",
+          "find": "describe(\"formatting\", () => {\n",
+          "replace": "describe(\"formatting\", () => {\n  it(\"lists applications quickly\", () => {\n    const start = Date.now();\n    listApplications();\n    expect(Date.now() - start).toBeLessThan(50);\n  });\n\n"
+        }
+      ]
+    }
+  ]
+}

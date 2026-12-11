@@ -1,0 +1,52 @@
+# .factory/config.yml — this repo's own Software Factory settings (design §6–7, #40).
+# Validated by the #2 loader in orchestrator/test/repo-config.test.ts, which also checks sample tiers.
+# Settings not listed here (recurrence, models) use the defaults in templates/.factory/config.yml.
+
+edition: lite
+
+risk:
+  paths:
+    # The factory's own safety surface. Every glob here is also a protected path for the
+    # core-safety hook (ADR 0011), so agents need a high-tier work item to edit it.
+    # Keep CODEOWNERS in step (a test checks).
+    high:
+      - "plugins/**/hooks/**"
+      - "plugins/**/agents/**"
+      - "plugins/**/skills/**"
+      - "orchestrator/src/state.ts"
+      - "orchestrator/src/contracts.ts"
+      - ".github/**"
+      - ".factory/**"
+      - ".claude/**"
+      - "CLAUDE.md"
+      - "CODEOWNERS"
+    # Docs and Markdown, except docs/decisions/** (ADRs), which is left unmatched so it
+    # gets the unknown-path default of medium. The schema has no medium list, and any
+    # matching low rule would win over the default, so `**/*.md` is spelled out per folder.
+    # A new top-level folder's Markdown is medium until it is added here (the safe side).
+    low:
+      - "docs/*.md"
+      - "*.md"
+      - "demo-app/**/*.md"
+      - "evals/**/*.md"
+      - "orchestrator/**/*.md"
+      - "plugins/**/*.md"
+      - "scripts/**/*.md"
+      - "templates/**/*.md"
+  bump:
+    max_changed_lines: 400
+    high_paths_threshold: 2
+    new_dependency: true
+    migration: true
+
+# Design defaults.
+escalation:
+  max_fix_rounds: 3
+  on_repeat_fingerprint: true
+  on_data_guard: true
+  on_ambiguous_result: true
+  on_cost_cap: true
+  high_risk_to_human: true
+
+caps:
+  max_tokens_per_task: 200000

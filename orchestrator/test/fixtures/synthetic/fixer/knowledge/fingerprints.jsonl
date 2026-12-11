@@ -1,0 +1,6 @@
+{"category":"null-handling","detail":"Optional value used before a presence check","area":"demo-app","paths":["demo-app/src/basket.ts"],"fix_ref":"@stored-fix","source":"review","date":"2026-11-03"}
+{"category":"null-handling","detail":"Optional value used before a presence check","area":"demo-app","paths":["demo-app/src/basket.ts"],"fix_ref":"@reverted-fix","source":"review","date":"2026-11-20"}
+{"category":"null-handling","detail":"Optional field read without a fallback","area":"admin-app","paths":["admin-app/src/orders.ts"],"fix_ref":"e1e2e3e","source":"check","date":"2026-11-25"}
+{"category":"a11y-label","detail":"Icon-only button has no accessible name","area":"demo-app","paths":["demo-app/src/Menu.ts"],"fix_ref":"b1b2b3b","source":"review","date":"2026-09-01"}
+{"category":"a11y-label","detail":"Icon-only button has no accessible name","area":"demo-app","paths":["demo-app/src/Header.ts"],"source":"review","date":"2026-11-15"}
+{"category":"a11y-label","detail":"Icon-only button has no accessible name","area":"admin-app","paths":["admin-app/src/Toolbar.ts"],"fix_ref":"a1a2a3a","source":"review","date":"2026-10-12"}

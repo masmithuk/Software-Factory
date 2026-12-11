@@ -13,4 +13,5 @@ export * from "./store.js";
 export * from "./risk.js";
 export * from "./knowledge.js";
 export * from "./review.js";
+export * from "./fix.js";
 export * from "./recurrence.js";

@@ -1,0 +1,9 @@
+export interface Basket {
+  items: { price: number }[];
+  discount?: { amount: number };
+}
+
+export function basketTotal(basket: Basket): number {
+  const subtotal = basket.items.reduce((sum, item) => sum + item.price, 0);
+  return subtotal - basket.discount.amount;
+}

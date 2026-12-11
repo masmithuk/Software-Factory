@@ -1,0 +1,6 @@
+import type { Basket } from "./basket.js";
+
+export function checkoutTotal(basket: Basket, delivery: number): number {
+  const subtotal = basket.items.reduce((sum, item) => sum + item.price, 0);
+  return subtotal - basket.discount.amount + delivery;
+}

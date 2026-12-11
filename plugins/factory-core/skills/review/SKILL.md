@@ -11,6 +11,7 @@ One reviewer subagent per change (ADR 0006). The reviewer must never see the aut
 
 1. **Get the tier.** Read `risk_tier` from `.factory/state/work-item.json` (written by the orchestrator). If it is missing, use `medium` (design §6). Never pick a lower tier yourself.
 2. **Get the diff.** Run `git diff --no-color <base>...HEAD`, where `<base>` is the PR's base branch. Use plain `git diff`, not `git log -p` or `format-patch`: they include commit messages, which are author reasoning.
+   After a fix round, if the work item has `rereview_files`, pass the diff through `rereviewDiff(diff, rereview_files)` (`orchestrator/src/fix.ts`) so only the files the fixer changed are re-reviewed (#11).
 3. **Pick the checklist** from this skill's `checklists/` folder:
    | Tier | File |
    |---|---|

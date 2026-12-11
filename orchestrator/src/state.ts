@@ -83,6 +83,11 @@ export interface WorkItem {
   fix_rounds: number;
   /** Fingerprint keys of blocking findings from earlier review rounds. */
   seen_fingerprints: string[];
+  /**
+   * Files the last fix round changed (#11). The next review covers only these.
+   * Absent: review the whole change.
+   */
+  rereview_files?: string[];
   blocked?: BlockedInfo;
   history: HistoryEntry[];
 }
@@ -242,14 +247,24 @@ function decide(item: WorkItem, event: WorkEvent, config: FactoryConfig): Decisi
     }
 
     case "fix_done": {
+      // Always back through checks, even when a known fix was used (#11).
+      // An unclear result clears the re-review scope, so the next review is full.
+      const full: Partial<WorkItem> = { rereview_files: undefined };
       const p = parse("fixer-result", event.result, item);
       if ("wrongItem" in p) return wrongItem(p.wrongItem);
-      if ("ambiguous" in p) return ambiguous(item, config, p.ambiguous, () => ({ to: "checks", note: p.ambiguous }));
+      if ("ambiguous" in p) {
+        return ambiguous(item, config, p.ambiguous, () => ({ to: "checks", note: p.ambiguous, patch: full }));
+      }
       if (p.value.round !== item.fix_rounds) {
         const detail = `fixer reported round ${p.value.round}, expected ${item.fix_rounds}`;
-        return ambiguous(item, config, detail, () => ({ to: "checks", note: detail }));
+        return ambiguous(item, config, detail, () => ({ to: "checks", note: detail, patch: full }));
       }
-      return { to: "checks" };
+      const files = [...new Set(p.value.changed_files)].sort();
+      const known = p.value.outcomes.filter((o) => o.known_fix_ref !== undefined);
+      const note = known.length
+        ? `known fix(es): ${known.map((o) => `${o.finding_id}=${o.known_fix_ref} (${o.known_fix_match})`).join(", ")}`
+        : undefined;
+      return { to: "checks", ...(note ? { note } : {}), patch: files.length ? { rereview_files: files } : full };
     }
 
     case "merged":

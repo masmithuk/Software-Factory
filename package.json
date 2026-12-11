@@ -13,7 +13,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
     "validate:plugins": "node scripts/validate-plugins.mjs",
-    "check": "npm run lint && npm run typecheck && npm test && npm run validate:plugins"
+    "check": "npm run lint && npm run typecheck && npm test && npm run validate:plugins && npm run check:claude-md",
+    "check:claude-md": "node scripts/check-claude-md.mjs"
   },
   "devDependencies": {
     "eslint": "^10.16.0",

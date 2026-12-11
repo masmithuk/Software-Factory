@@ -231,6 +231,17 @@ Policing:
 - Hitting a cap escalates rather than continuing.
 - Weekly digest reports cost per merged PR, fix rounds per PR, aborted runs.
 
+### Context discipline
+Loading context is a cost on every turn, so sessions load only what the task needs:
+
+1. **One ticket per fresh session.** Tickets are self-contained; a session starts from the ticket, not from chat history.
+2. **Handoff = the PR.** The PR body and provenance record carry everything the next session needs. Sessions close once their PR is open.
+3. **Index, not docs.** Agents read [`docs/INDEX.md`](INDEX.md) (one line per doc: what it covers, when to read it) and open only the docs or sections the ticket names.
+4. **Tickets name their sections.** Each ticket lists the design sections and ADRs to read; nothing else is loaded by default.
+5. **Knowledge by path.** Knowledge entries declare the paths they apply to; only entries matching the files being changed are loaded.
+6. **Lean CLAUDE.md.** Max 50 lines, enforced in CI. Rules only; procedures live in skills, facts in `knowledge/`.
+7. **Measured.** Context loaded per session is logged in `usage.jsonl`; docs loaded but unused are fingerprinted as waste.
+
 ## 12. Repository layout
 
 ```

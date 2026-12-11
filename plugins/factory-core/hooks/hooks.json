@@ -1,0 +1,29 @@
+{
+  "description": "factory-core safety hooks. Live-data guard: design §8, ADR 0004.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/data-guard/src/cli.ts\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/data-guard/src/cli.ts\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

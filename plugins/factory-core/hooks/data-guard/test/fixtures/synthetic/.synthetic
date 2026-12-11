@@ -1,0 +1,3 @@
+Synthetic test data only. Every value in this folder was generated for the
+data-guard tests and does not belong to a real person. The live-data guard
+skips files in folders that contain this marker (design §8).

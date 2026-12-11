@@ -1,0 +1,38 @@
+{
+  "positive": {
+    "ni-number": "Employee NI: AB 12 34 56 C",
+    "email": "contact: sam.taylor.synthetic@gmail.com",
+    "uk-phone": "mobile 07123 456789",
+    "intl-phone": "call +1 415 555 2671",
+    "uk-postcode": "Address: 1 Test Street, Leeds LS1 4AP",
+    "vehicle-reg": "Car reg AB51 CDE",
+    "card-number": "Card 4000 1234 5678 9017",
+    "bank-account": "Sort code 12-34-56 account 12345678",
+    "iban": "IBAN GB62SYNT00001234567890",
+    "nhs-number": "NHS no 412 345 6782",
+    "passport-number": "passport_number: 123456789",
+    "driving-licence": "licence TESTA905159AB9XY",
+    "date-of-birth": "\"dob\": \"1984-07-21\"",
+    "ip-address": "client connected from 81.2.69.160",
+    "mac-address": "device mac 02:1a:2b:3c:4d:5e",
+    "imei": "imei: 351234567890124",
+    "device-or-cookie-id": "\"deviceId\": \"a1b2c3d4e5f6a7b8\"",
+    "gps-coordinates": "last seen at 53.79648, -1.54785",
+    "name-list": "name,team\nAlice Brown,ops\nBen Carter,dev\nChloe Davies,qa\nDaniel Evans,dev\nElla Foster,ops"
+  },
+  "negative": {
+    "reserved-email": "someone@example.com and admin@service.test",
+    "ofcom-drama-phone": "07700 900123 or 020 7946 0123",
+    "documentation-ipv4": "192.0.2.10 198.51.100.7 203.0.113.99 10.0.0.1 127.0.0.1",
+    "documentation-ipv6": "2001:db8::1 and ::1",
+    "test-card": "4242 4242 4242 4242",
+    "example-iban": "GB82 WEST 1234 5698 7654 32",
+    "hmrc-example-ni": "QQ 12 34 56 C",
+    "nhs-test-range": "999 123 4560",
+    "time-of-day": "started at 12:30:45",
+    "version-number": "version 1.2.3",
+    "unix-timestamp": "1733917000000",
+    "few-names": "Alice Brown, Ben Carter",
+    "plain-prose": "The Software Factory reviews pull requests before humans merge them."
+  }
+}

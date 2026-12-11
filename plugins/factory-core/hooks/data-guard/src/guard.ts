@@ -3,11 +3,11 @@
 
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
-import { MEDIA_EXTENSIONS, scanText, type Finding } from "./detectors.ts";
+import { MEDIA_EXTENSIONS, scanText, type Finding } from "./detectors.js";
 import {
   CLEARANCE_FILE, LOG_FILE, clearedGlobs, gitShow, inSyntheticFolder, isCleared, isProtected,
   type GitShow,
-} from "./exclusions.ts";
+} from "./exclusions.js";
 
 export const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 

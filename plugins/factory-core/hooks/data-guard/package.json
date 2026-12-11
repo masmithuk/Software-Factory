@@ -2,11 +2,12 @@
   "name": "@software-factory/data-guard",
   "version": "0.1.0",
   "private": true,
-  "description": "Live-data guard hooks for factory-core (design §8, ADR 0004)",
+  "description": "Live-data guard hooks for factory-core (design §8, ADR 0004). dist/ is committed (ADR 0012).",
   "type": "module",
-  "bin": { "data-guard": "src/cli.ts" },
+  "bin": { "data-guard": "dist/bin/data-guard.js" },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "devDependencies": {

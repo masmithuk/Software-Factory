@@ -1,0 +1,71 @@
+{
+  "$id": "https://software-factory.local/schemas/curator-result.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Knowledge curator result",
+  "description": "What the knowledge curator proposes from recurrence fingerprints (design §9, #14): notes to add or confirm, notes to retire, and prevention candidates. Proposals only; a human approves the knowledge PR, and the orchestrator raises any prevention tickets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["work_item", "date", "notes", "retire", "prevention"],
+  "definitions": {
+    "knowledgePath": {
+      "type": "string",
+      "pattern": "^knowledge/[a-z0-9][a-z0-9-]*\\.md$"
+    },
+    "date": { "type": "string", "format": "date" },
+    "area": { "type": "string", "minLength": 1 }
+  },
+  "properties": {
+    "work_item": { "$ref": "common.schema.json#/definitions/workItemId" },
+    "date": { "$ref": "#/definitions/date" },
+    "notes": {
+      "description": "Second or later occurrence of a category in an area: add a note, or confirm the existing one.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "path", "category", "area", "occurrences", "first_seen", "last_seen"],
+        "properties": {
+          "action": { "enum": ["add", "confirm"] },
+          "path": { "$ref": "#/definitions/knowledgePath" },
+          "category": { "$ref": "common.schema.json#/definitions/category" },
+          "area": { "$ref": "#/definitions/area" },
+          "occurrences": { "type": "integer", "minimum": 2 },
+          "first_seen": { "$ref": "#/definitions/date" },
+          "last_seen": { "$ref": "#/definitions/date" }
+        }
+      }
+    },
+    "retire": {
+      "description": "Notes whose fingerprints have been quiet for the retirement window.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "category", "last_seen", "reason"],
+        "properties": {
+          "path": { "$ref": "#/definitions/knowledgePath" },
+          "category": { "$ref": "common.schema.json#/definitions/category" },
+          "area": { "$ref": "#/definitions/area" },
+          "last_seen": { "$ref": "#/definitions/date" },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 280 }
+        }
+      }
+    },
+    "prevention": {
+      "description": "Weighted count of 3 or more. Reported for the orchestrator; the curator never creates tickets.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "area", "occurrences", "weighted", "note_path"],
+        "properties": {
+          "category": { "$ref": "common.schema.json#/definitions/category" },
+          "area": { "$ref": "#/definitions/area" },
+          "occurrences": { "type": "integer", "minimum": 1 },
+          "weighted": { "type": "integer", "minimum": 3 },
+          "note_path": { "$ref": "#/definitions/knowledgePath" }
+        }
+      }
+    }
+  }
+}

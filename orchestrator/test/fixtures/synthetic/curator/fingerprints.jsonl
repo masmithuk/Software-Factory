@@ -1,0 +1,9 @@
+{"category":"a11y-label","detail":"icon-only button has no accessible name","area":"demo-app","paths":["demo-app/src/Toolbar.tsx"],"fix_ref":"a1b2c3d","source":"review","date":"2026-11-02"}
+{"category":"a11y-label","detail":"icon-only button has no accessible name","area":"demo-app","paths":["demo-app/src/Header.tsx"],"fix_ref":"b2c3d4e","source":"check","date":"2026-11-20"}
+{"category":"a11y-label","detail":"form input missing associated label","area":"demo-app","paths":["demo-app/src/SearchForm.tsx"],"source":"review","date":"2026-12-08"}
+{"category":"null-handling","detail":"unchecked optional property access","area":"demo-app","paths":["demo-app/src/basket.ts"],"fix_ref":"c3d4e5f","source":"review","date":"2026-12-01"}
+{"category":"secret-like","detail":"token-shaped string committed in config","area":"demo-app","paths":["demo-app/config/settings.ts"],"fix_ref":"d4e5f6a","source":"check","date":"2026-12-03"}
+{"category":"flaky-timing","detail":"test waits on fixed timeout instead of event","area":"demo-app","paths":["demo-app/test/list.test.ts"],"source":"check","date":"2026-12-05"}
+{"category":"flaky-timing","detail":"test waits on fixed timeout instead of event","area":"demo-app","paths":["demo-app/test/list.test.ts"],"source":"waste","date":"2026-12-06"}
+{"category":"type-any","detail":"explicit any on public function parameter","area":"orchestrator","paths":["orchestrator/src/example.ts"],"source":"review","date":"2026-08-01"}
+{"category":"secret-like","detail":"token-shaped string committed in config","area":"demo-app","paths":["demo-app/config/env.ts"],"source":"review","date":"2026-12-09"}

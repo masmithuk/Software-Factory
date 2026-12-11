@@ -67,7 +67,7 @@ export const DEFAULT_CONFIG: FactoryConfig = {
     },
     bump: {
       max_changed_lines: 400,
-      size_exclude: ["**/test/**", "**/*.test.*", "**/fixtures/**"],
+      size_exclude: ["**/test/**", "**/*.test.*", "**/fixtures/**", "**/package-lock.json"],
       high_paths_threshold: 2,
       new_dependency: true,
       migration: true,

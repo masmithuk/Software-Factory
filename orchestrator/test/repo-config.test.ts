@@ -61,6 +61,13 @@ describe("this repo's .factory/config.yml", () => {
     expect(computeRisk({ work_item: "#40", files: withAdr }, config).tier).toBe("medium");
   });
 
+  it("a lockfile-only change doesn't trigger the size bump (#48)", () => {
+    const r = computeRisk({ work_item: "#48", files: [{ path: "package-lock.json", changed_lines: 5000 }] }, config);
+    expect(r.counted_lines).toBe(0);
+    expect(r.reasons.some((x) => x.kind === "large-change")).toBe(false);
+    expect(r.tier).toBe("medium");
+  });
+
   it("the protected-paths hook reads the same high paths as the loader", async () => {
     const hook = join(REPO, "plugins/factory-core/hooks/core-safety/src/protected-paths.ts");
     const { parseRiskHighPaths } = (await import(hook)) as { parseRiskHighPaths: (y: string) => string[] | undefined };

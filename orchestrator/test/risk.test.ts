@@ -149,6 +149,10 @@ describe("size_exclude (tests and fixtures don't count towards size)", () => {
     ["custom globs exclude their matches", [SRC, ["src/__snapshots__/a.snap", 350]], ["**/*.snap"], undefined, 450, 100, "medium"],
     ["given total minus excluded files", [SRC, ["src/test/a.ts", 350]], undefined, 500, 500, 150, "medium"],
     ["excluded lines never take counted below 0", [["src/test/a.ts", 350]], undefined, 100, 100, 0, "medium"],
+    ["root lockfile excluded", [SRC, ["package-lock.json", 2000]], undefined, undefined, 2100, 100, "medium"],
+    ["workspace lockfile excluded", [SRC, ["demo-app/package-lock.json", 2000]], undefined, undefined, 2100, 100, "medium"],
+    ["lockfile-only change has no size bump", [["package-lock.json", 5000]], undefined, undefined, 5000, 0, "medium"],
+    ["package.json itself still counts", [["package.json", 450]], undefined, undefined, 450, 450, "high"],
   ])("%s", (_, fs, size_exclude, changed_lines, total, counted, tier) => {
     const config = size_exclude ? withBump({ size_exclude }) : DEFAULT_CONFIG;
     const r = computeRisk(input({ files: sized(...fs), ...(changed_lines !== undefined ? { changed_lines } : {}) }), config);
@@ -158,8 +162,18 @@ describe("size_exclude (tests and fixtures don't count towards size)", () => {
     expect(kinds(r).includes("large-change")).toBe(counted > 400);
   });
 
-  it("defaults to tests and fixtures", () => {
-    expect(DEFAULT_CONFIG.risk.bump.size_exclude).toEqual(["**/test/**", "**/*.test.*", "**/fixtures/**"]);
+  it("defaults to tests, fixtures and lockfiles", () => {
+    expect(DEFAULT_CONFIG.risk.bump.size_exclude).toEqual(["**/test/**", "**/*.test.*", "**/fixtures/**", "**/package-lock.json"]);
+  });
+
+  it("a lockfile-heavy dependency change still bumps via new_dependency, not size", () => {
+    const r = computeRisk(
+      input({ files: sized(["package.json", 2], ["package-lock.json", 3000]), added_dependencies: ["left-pad"] }),
+      DEFAULT_CONFIG,
+    );
+    expect(r.counted_lines).toBe(2);
+    expect(kinds(r)).not.toContain("large-change");
+    expect(r.tier).toBe("high");
   });
 
   it("large-change detail shows both counted and total lines", () => {

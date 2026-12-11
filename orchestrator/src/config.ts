@@ -3,6 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse as parseYaml, YAMLParseError } from "yaml";
+import { CATEGORIES, type Category } from "./contracts.js";
 import type { Edition } from "./index.js";
 
 export const CONFIG_PATH = ".factory/config.yml";
@@ -32,6 +33,17 @@ export interface FactoryConfig {
     high_risk_to_human: boolean;
   };
   caps: { max_tokens_per_task: number };
+  recurrence: {
+    /**
+     * How much one occurrence counts towards the thresholds (normal = 1).
+     * `security`: category is in `security_categories`.
+     * `high_path`: one of its paths matches `risk.paths.high`.
+     * If both apply, the larger weight is used.
+     */
+    weights: { security: number; high_path: number };
+    /** Categories treated as security issues for weighting. */
+    security_categories: Category[];
+  };
   models: {
     classify: ModelChoice;
     build: ModelChoice;
@@ -64,6 +76,10 @@ export const DEFAULT_CONFIG: FactoryConfig = {
     high_risk_to_human: true,
   },
   caps: { max_tokens_per_task: 200_000 },
+  recurrence: {
+    weights: { security: 2, high_path: 2 },
+    security_categories: ["secret-like", "live-data-like", "injection", "dep-risk"],
+  },
   models: {
     classify: "haiku",
     build: "sonnet",
@@ -143,6 +159,21 @@ const globList: Rule = (v, path, issues) => {
   return v;
 };
 
+const categoryList: Rule = (v, path, issues) => {
+  if (!Array.isArray(v)) {
+    issues.push({ path, message: `expected a list of categories, got ${describeValue(v)}` });
+    return;
+  }
+  let ok = true;
+  v.forEach((c, i) => {
+    if (typeof c !== "string" || !(CATEGORIES as readonly string[]).includes(c)) {
+      ok = false;
+      issues.push({ path: `${path}[${i}]`, message: `expected one of ${CATEGORIES.join(", ")}; got ${describeValue(c)}` });
+    }
+  });
+  return ok ? v : undefined;
+};
+
 type Shape = { [key: string]: Rule | Shape };
 
 const SHAPE: Shape = {
@@ -160,6 +191,10 @@ const SHAPE: Shape = {
     high_risk_to_human: bool,
   },
   caps: { max_tokens_per_task: positiveInt },
+  recurrence: {
+    weights: { security: positiveInt, high_path: positiveInt },
+    security_categories: categoryList,
+  },
   models: { classify: model, build: model, review: model, plan: model, high_risk_review: model },
 };
 

@@ -37,6 +37,17 @@ export interface Fingerprint {
   date: string;
 }
 
+/** A landed prevention change for a fingerprint group (design §9, #13). */
+export interface PreventionRecord {
+  category: Category;
+  area: string;
+  /** Ladder rung 1–5: note, skill/checklist, automated check, hook/gate, design change. */
+  rung: 1 | 2 | 3 | 4 | 5;
+  /** YYYY-MM-DD the prevention merged. */
+  landed: string;
+  ticket?: WorkItemId;
+}
+
 // ---- reviewer findings ----
 
 export interface Finding {
@@ -288,6 +299,14 @@ const fingerprintValidator = ajv.compile({ $ref: `${common.$id}#/definitions/fin
 export function validateFingerprint(data: unknown): ValidationResult<Fingerprint> {
   if (fingerprintValidator(data)) return { ok: true, value: data as Fingerprint };
   return { ok: false, errors: (fingerprintValidator.errors ?? []).map(formatError) };
+}
+
+const preventionValidator = ajv.compile({ $ref: `${common.$id}#/definitions/preventionRecord` });
+
+/** Validate a single prevention record (design §9, #13). */
+export function validatePreventionRecord(data: unknown): ValidationResult<PreventionRecord> {
+  if (preventionValidator(data)) return { ok: true, value: data as PreventionRecord };
+  return { ok: false, errors: (preventionValidator.errors ?? []).map(formatError) };
 }
 
 /** Validate each line of a JSONL file (e.g. .factory/usage.jsonl). */

@@ -1,0 +1,33 @@
+name: Demo app
+
+# Standalone app (its own package.json and lockfile), so it only builds when it changes.
+on:
+  pull_request:
+    paths:
+      - "demo-app/**"
+      - ".github/workflows/demo-app.yml"
+  push:
+    branches: [main]
+    paths:
+      - "demo-app/**"
+      - ".github/workflows/demo-app.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  demo-app:
+    name: demo-app-typecheck-test-build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demo-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: demo-app/package-lock.json
+      - run: npm ci
+      - run: npm run check

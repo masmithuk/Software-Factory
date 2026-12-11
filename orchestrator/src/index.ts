@@ -7,3 +7,4 @@ export function describe(edition: Edition): string {
 }
 export * from "./config.js";
 export * from "./contracts.js";
+export * from "./fingerprints.js";

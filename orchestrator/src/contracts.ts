@@ -10,6 +10,7 @@ import checkResults from "../schemas/check-results.schema.json" with { type: "js
 import riskResult from "../schemas/risk-result.schema.json" with { type: "json" };
 import provenance from "../schemas/provenance.schema.json" with { type: "json" };
 import usageEntry from "../schemas/usage-entry.schema.json" with { type: "json" };
+import classifierResult from "../schemas/classifier-result.schema.json" with { type: "json" };
 
 // ---- shared ----
 
@@ -159,6 +160,29 @@ export interface UsageEntry {
   outcome: "ok" | "failed" | "cap-hit" | "escalated" | "aborted";
 }
 
+// ---- fingerprint classifier (#10) ----
+
+export interface Classification {
+  failure_id: string;
+  category: Category;
+  detail: string;
+  area: string;
+}
+
+export interface CategoryProposal {
+  failure_id: string;
+  /** Suggested new category. Never added to CATEGORIES automatically. */
+  proposed_category: string;
+  rationale: string;
+}
+
+export interface ClassifierResult {
+  work_item: WorkItemId;
+  model: string;
+  classifications: Classification[];
+  unclassified: CategoryProposal[];
+}
+
 // ---- validation ----
 
 export interface ContractTypes {
@@ -168,6 +192,7 @@ export interface ContractTypes {
   "risk-result": RiskResult;
   provenance: Provenance;
   "usage-entry": UsageEntry;
+  "classifier-result": ClassifierResult;
 }
 export type ContractName = keyof ContractTypes;
 
@@ -178,6 +203,7 @@ export const SCHEMAS: Record<ContractName, { $id: string }> = {
   "risk-result": riskResult,
   provenance,
   "usage-entry": usageEntry,
+  "classifier-result": classifierResult,
 };
 export const CONTRACT_NAMES = Object.keys(SCHEMAS) as ContractName[];
 
@@ -210,6 +236,14 @@ export function validate<N extends ContractName>(
   if (!fn) throw new Error(`Unknown contract: ${String(name)}`);
   if (fn(data)) return { ok: true, value: data as ContractTypes[N] };
   return { ok: false, errors: (fn.errors ?? []).map(formatError) };
+}
+
+const fingerprintValidator = ajv.compile({ $ref: `${common.$id}#/definitions/fingerprint` });
+
+/** Validate a single recurrence fingerprint (design §9). */
+export function validateFingerprint(data: unknown): ValidationResult<Fingerprint> {
+  if (fingerprintValidator(data)) return { ok: true, value: data as Fingerprint };
+  return { ok: false, errors: (fingerprintValidator.errors ?? []).map(formatError) };
 }
 
 /** Validate each line of a JSONL file (e.g. .factory/usage.jsonl). */

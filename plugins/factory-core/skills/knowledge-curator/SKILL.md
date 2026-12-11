@@ -26,7 +26,7 @@ work-item state.
    ```bash
    node --input-type=module -e '
    import { readFileSync } from "node:fs";
-   import { curate, loadEntries, planKnowledgePr, readFingerprints } from "./orchestrator/dist/src/index.js";
+   import { curate, loadEntries, planKnowledgePr, readFingerprints } from "@software-factory/orchestrator";
    const [work_item, today, owner, model] = process.argv.slice(1);
    const fingerprints = readFingerprints(readFileSync("knowledge/fingerprints.jsonl", "utf8"));
    const entries = loadEntries("knowledge");

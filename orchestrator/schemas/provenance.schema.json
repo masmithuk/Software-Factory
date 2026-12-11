@@ -1,0 +1,71 @@
+{
+  "$id": "https://software-factory.local/schemas/provenance.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Provenance data",
+  "description": "Data for the provenance record in every PR body (design §10).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["work_item", "owner", "summary", "risk", "agents", "factory_version", "checks"],
+  "properties": {
+    "work_item": { "$ref": "common.schema.json#/definitions/workItemId" },
+    "requirement": { "type": "string" },
+    "owner": {
+      "description": "Named human owner. \"Claude did it\" is never the answer.",
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "description": "Plain-English summary for non-technical stakeholders (3–4 lines).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref"],
+      "properties": {
+        "ref": { "type": "string", "minLength": 1 },
+        "approver": { "type": "string", "minLength": 1 }
+      }
+    },
+    "risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tier", "reasons"],
+      "properties": {
+        "tier": { "$ref": "common.schema.json#/definitions/riskTier" },
+        "reasons": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "agents": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "model"],
+        "properties": {
+          "role": { "type": "string", "minLength": 1 },
+          "model": { "$ref": "common.schema.json#/definitions/model" }
+        }
+      }
+    },
+    "factory_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "status"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["pass", "fail", "error", "skipped"] }
+        }
+      }
+    },
+    "merge_approver": { "type": "string", "minLength": 1 },
+    "deferred": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "adrs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+  }
+}

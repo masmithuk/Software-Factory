@@ -1,0 +1,203 @@
+// All fixture data is synthetic. No live data.
+import { describe, expect, it } from "vitest";
+import common from "../schemas/common.schema.json" with { type: "json" };
+import {
+  CATEGORIES,
+  CONTRACT_NAMES,
+  validate,
+  validateJsonl,
+  type CheckResults,
+  type ContractName,
+  type ContractTypes,
+  type FixerResult,
+  type Provenance,
+  type ReviewerFindings,
+  type RiskResult,
+  type UsageEntry,
+} from "../src/contracts.js";
+
+const findings: ReviewerFindings = {
+  work_item: "#4",
+  reviewer: "reviewer-lite",
+  model: "sonnet",
+  risk_tier: "medium",
+  files_reviewed: ["orchestrator/src/example.ts"],
+  findings: [
+    {
+      id: "F1",
+      severity: "major",
+      file: "orchestrator/src/example.ts",
+      line: 12,
+      category: "null-handling",
+      message: "Value may be undefined before use.",
+      fingerprint_candidate: {
+        category: "null-handling",
+        detail: "unchecked optional property access",
+        area: "orchestrator",
+        paths: ["orchestrator/src/example.ts"],
+        source: "review",
+        date: "2026-12-11",
+      },
+    },
+  ],
+};
+
+const fixer: FixerResult = {
+  work_item: "#4",
+  model: "sonnet",
+  round: 1,
+  revision: "9cc3d22",
+  outcomes: [{ finding_id: "F1", status: "fixed", known_fix_ref: "knowledge/null-guard.md" }],
+  changed_files: ["orchestrator/src/example.ts"],
+};
+
+const checks: CheckResults = {
+  work_item: "#4",
+  revision: "9cc3d22",
+  checks: [
+    { name: "eslint", kind: "lint", status: "pass", duration_ms: 1200 },
+    {
+      name: "vitest",
+      kind: "unit-tests",
+      status: "fail",
+      issues: [{ file: "orchestrator/test/example.test.ts", line: 3, message: "expected 1 to be 2" }],
+    },
+  ],
+};
+
+const risk: RiskResult = {
+  work_item: "#4",
+  tier: "high",
+  base_tier: "medium",
+  reasons: [
+    { kind: "unknown-path-default", detail: "no path rule matched", paths: ["orchestrator/src/example.ts"] },
+    { kind: "adds-dependency", detail: "adds ajv" },
+  ],
+  changed_lines: 120,
+};
+
+const prov: Provenance = {
+  work_item: "#4",
+  owner: "example-owner",
+  summary: "Adds the data formats agents and checks must use when reporting results.",
+  plan: { ref: "#4 (comment)", approver: "example-owner" },
+  risk: { tier: "medium", reasons: ["unknown path default"] },
+  agents: [{ role: "builder", model: "opus" }],
+  factory_version: "0.1.0",
+  checks: [{ name: "npm run check", status: "pass" }],
+  deferred: [],
+};
+
+const usage: UsageEntry = {
+  timestamp: "2026-12-11T11:30:00Z",
+  work_item: "#4",
+  stage: "build",
+  task: "write contracts",
+  model: "opus",
+  tokens: { input: 1000, output: 200, cache_read: 500 },
+  context_loaded: ["docs/INDEX.md", "docs/design.md#5"],
+  outcome: "ok",
+};
+
+const valid: { [N in ContractName]: ContractTypes[N] } = {
+  "reviewer-findings": findings,
+  "fixer-result": fixer,
+  "check-results": checks,
+  "risk-result": risk,
+  provenance: prov,
+  "usage-entry": usage,
+};
+
+describe("contracts", () => {
+  it.each(CONTRACT_NAMES)("%s accepts a valid example", (name) => {
+    const r = validate(name, valid[name]);
+    expect(r.ok ? [] : r.errors).toEqual([]);
+  });
+
+  it.each(CONTRACT_NAMES)("%s rejects unknown properties", (name) => {
+    expect(validate(name, { ...valid[name], extra: true }).ok).toBe(false);
+  });
+
+  it.each(CONTRACT_NAMES)("%s rejects a malformed work item id", (name) => {
+    expect(validate(name, { ...valid[name], work_item: "4" }).ok).toBe(false);
+  });
+
+  it("TS category list matches the schema", () => {
+    expect([...CATEGORIES]).toEqual(common.definitions.category.enum);
+  });
+
+  it("finding rejects a category outside the fixed list", () => {
+    const bad = structuredClone(findings) as unknown as { findings: { category: string }[] };
+    bad.findings[0]!.category = "made-up";
+    const r = validate("reviewer-findings", bad);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors.join()).toContain("/findings/0/category");
+  });
+
+  it("finding requires a fingerprint candidate", () => {
+    const bad = structuredClone(findings) as unknown as { findings: Record<string, unknown>[] };
+    delete bad.findings[0]!.fingerprint_candidate;
+    expect(validate("reviewer-findings", bad).ok).toBe(false);
+  });
+
+  it("finding rejects absolute paths and line 0", () => {
+    const bad = structuredClone(findings);
+    bad.findings[0]!.file = "/etc/passwd";
+    bad.findings[0]!.line = 0;
+    const r = validate("reviewer-findings", bad);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors).toHaveLength(2);
+  });
+
+  it("reviewer cannot suggest lowering the tier", () => {
+    expect(validate("reviewer-findings", { ...findings, suggest_raise_tier: "low" }).ok).toBe(false);
+  });
+
+  it("fingerprint date must be a date", () => {
+    const bad = structuredClone(findings);
+    bad.findings[0]!.fingerprint_candidate.date = "yesterday";
+    expect(validate("reviewer-findings", bad).ok).toBe(false);
+  });
+
+  it("fixer rejects an unknown outcome status and bad SHA", () => {
+    expect(validate("fixer-result", { ...fixer, revision: "not-a-sha" }).ok).toBe(false);
+    expect(
+      validate("fixer-result", { ...fixer, outcomes: [{ finding_id: "F1", status: "maybe" }] }).ok,
+    ).toBe(false);
+  });
+
+  it("check results need at least one check", () => {
+    expect(validate("check-results", { ...checks, checks: [] }).ok).toBe(false);
+  });
+
+  it("risk result rejects an unknown tier and needs a reason", () => {
+    expect(validate("risk-result", { ...risk, tier: "critical" }).ok).toBe(false);
+    expect(validate("risk-result", { ...risk, reasons: [] }).ok).toBe(false);
+  });
+
+  it("provenance requires a named owner and summary", () => {
+    expect(validate("provenance", { ...prov, owner: "" }).ok).toBe(false);
+    const noSummary: Partial<Provenance> = { ...prov };
+    delete noSummary.summary;
+    expect(validate("provenance", noSummary).ok).toBe(false);
+  });
+
+  it("usage rejects negative tokens and bad timestamps", () => {
+    expect(validate("usage-entry", { ...usage, tokens: { input: -1, output: 0 } }).ok).toBe(false);
+    expect(validate("usage-entry", { ...usage, timestamp: "11/12/2026" }).ok).toBe(false);
+  });
+
+  it("validates usage.jsonl line by line", () => {
+    const good = `${JSON.stringify(usage)}\n${JSON.stringify({ ...usage, outcome: "cap-hit" })}\n`;
+    const g = validateJsonl("usage-entry", good);
+    expect(g.ok && g.value).toHaveLength(2);
+
+    const bad = `${JSON.stringify(usage)}\n{oops\n${JSON.stringify({ ...usage, model: "" })}`;
+    const b = validateJsonl("usage-entry", bad);
+    expect(b.ok).toBe(false);
+    if (!b.ok) {
+      expect(b.errors[0]).toMatch(/^line 2: not valid JSON/);
+      expect(b.errors[1]).toMatch(/^line 3: \/model/);
+    }
+  });
+});

@@ -6,3 +6,4 @@ export function describe(edition: Edition): string {
   return `software-factory ${FACTORY_VERSION} (${edition})`;
 }
 export * from "./config.js";
+export * from "./contracts.js";

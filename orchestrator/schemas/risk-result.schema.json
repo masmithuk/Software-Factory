@@ -1,0 +1,37 @@
+{
+  "$id": "https://software-factory.local/schemas/risk-result.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Risk result",
+  "description": "Deterministic risk tier for a change (design §6). An LLM may only suggest raising it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["work_item", "tier", "base_tier", "reasons"],
+  "properties": {
+    "work_item": { "$ref": "common.schema.json#/definitions/workItemId" },
+    "tier": { "$ref": "common.schema.json#/definitions/riskTier" },
+    "base_tier": {
+      "description": "Tier from path rules before signals were applied.",
+      "$ref": "common.schema.json#/definitions/riskTier"
+    },
+    "reasons": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "detail"],
+        "properties": {
+          "kind": {
+            "enum": [
+              "path-rule", "unknown-path-default", "large-change", "multiple-high-risk-paths",
+              "adds-dependency", "contains-migration", "security-sensitive-api", "llm-raise"
+            ]
+          },
+          "detail": { "type": "string", "minLength": 1 },
+          "paths": { "type": "array", "items": { "$ref": "common.schema.json#/definitions/repoPath" } }
+        }
+      }
+    },
+    "changed_lines": { "type": "integer", "minimum": 0 }
+  }
+}

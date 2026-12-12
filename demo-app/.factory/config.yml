@@ -1,0 +1,23 @@
+# demo-app/.factory/config.yml — deterministic checks for the demo app (#20).
+# The factory CI workflow runs the #8 checks stage with demo-app/ as its root, so
+# commands here run from demo-app/. Risk tiering still uses the repo root's .factory/config.yml.
+
+edition: lite
+
+checks:
+  timeout_seconds: 600
+  max_issues_per_check: 50
+  run:
+    # The demo app has no linter yet (the root ESLint config ignores it). Skipped, so the gap stays visible.
+    lint:             { enabled: false, format: eslint,    command: "npx --no-install eslint . --format json" }
+    # `next typegen` writes the route types tsc needs.
+    types:            { enabled: true,  format: tsc,       command: "npx --no-install next typegen && npx --no-install tsc --noEmit --pretty false" }
+    # Vitest 5 also prints a status line on stdout, so write the JSON to a file and print that.
+    unit-tests:       { enabled: true,  format: vitest,    command: "rm -f .vitest/report.json; npx --no-install vitest run --reporter=json --outputFile=.vitest/report.json >/dev/null; s=$?; cat .vitest/report.json; exit $s" }
+    build:            { enabled: true,  format: exit-code, command: "npm run build" }
+    sast:             { enabled: true,  format: semgrep,   command: "semgrep scan --config p/default --json --metrics=off --quiet" }
+    # Reads demo-app/.gitleaks.toml, which skips .next/ (the build writes preview keys there first).
+    secret-scan:      { enabled: true,  format: gitleaks,  command: "gitleaks dir . --redact --no-banner --report-format json --report-path - --exit-code 1" }
+    dependency-audit: { enabled: true,  format: npm-audit, command: "npm audit --json --audit-level=high" }
+    # Needs a running UI and a .pa11yci file; a later ticket turns it on.
+    a11y:             { enabled: false, format: pa11y,     command: "npx --no-install pa11y-ci --json" }

@@ -1,0 +1,249 @@
+# Software Factory — Lite CI (#20, design §3, §5, §11).
+#
+#   checks  Every PR. Deterministic checks (lint, types, tests, build, SAST, secret scan, audit, a11y)
+#           from .factory/config.yml in APP_DIR. Free: no model calls.
+#   review  Only when someone adds the `factory:review` label. One reviewer agent reviews the PR diff
+#           against the tier checklist, posts its findings as a PR comment, then the label is removed,
+#           so each label = one review (tokens are spent only on request). Re-add it to review again.
+#
+# Setup:
+#   1. Copy this file to .github/workflows/factory.yml and set the `# per-repo` lines below.
+#   2. Create the `factory:review` label.
+#   3. Add the repo secret CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token` with your Pro/Max account).
+#      Never commit it. Fork PRs never get secrets, so their reviews are skipped.
+#
+# Lines ending `# per-repo` are the only ones that differ between repos (a test in the factory repo checks).
+name: Factory
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # -eo pipefail, so a failed step in a pipe fails the step
+
+concurrency:
+  group: factory-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && 'review' || 'checks' }}
+  cancel-in-progress: true
+
+env:
+  APP_DIR: demo-app                             # per-repo: folder with the app and its .factory/config.yml
+  FACTORY_REPO: masmithuk/software-factory      # per-repo
+  FACTORY_REF: main                             # per-repo: pin a release tag or commit SHA
+  REVIEW_LABEL: factory:review
+  REVIEW_MODEL: sonnet
+  # Prompts bigger than this are not sent (roughly 75k tokens). Split the PR instead (design §11).
+  MAX_PROMPT_BYTES: "300000"
+  GITLEAKS_VERSION: 8.30.0
+  SEMGREP_VERSION: 1.189.0
+  CLAUDE_CODE_VERSION: 2.1.346
+
+jobs:
+  checks:
+    name: deterministic-checks
+    # Adding any other label doesn't re-run checks.
+    if: github.event.action != 'labeled' || github.event.label.name == 'factory:review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Get the factory
+        if: env.FACTORY_REPO != github.repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FACTORY_REPO }}
+          ref: ${{ env.FACTORY_REF }}
+          path: .factory-tool
+          persist-credentials: false
+
+      - name: Locate the factory
+        run: |
+          if [ "$FACTORY_REPO" = "$GITHUB_REPOSITORY" ]; then dir="$GITHUB_WORKSPACE"; else dir="$GITHUB_WORKSPACE/.factory-tool"; fi
+          echo "FACTORY_DIR=$dir" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            ${{ env.APP_DIR }}/package-lock.json
+            ${{ env.FACTORY_REPO == github.repository && 'package-lock.json' || '.factory-tool/package-lock.json' }}
+
+      - name: Build the orchestrator
+        working-directory: ${{ env.FACTORY_DIR }}
+        run: npm ci && npm run build -w orchestrator
+
+      - name: Install app dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm ci
+
+      - name: Install scanners
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          sudo install "$RUNNER_TEMP/gitleaks" /usr/local/bin/gitleaks
+          pipx install "semgrep==${SEMGREP_VERSION}"
+
+      - name: Run checks
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bin="$FACTORY_DIR/orchestrator/dist/src/bin"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          set +e
+          node "$bin/checks.js" --work-item "$item" --revision "$HEAD_SHA" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/checks.json"
+          code=$?
+          set -e
+          {
+            echo "## Deterministic checks ($item)"
+            echo
+            echo "| Check | Status | Summary |"
+            echo "|---|---|---|"
+            jq -r '.checks[] | "| \(.kind) | \(.status) | \(.summary | gsub("\\|"; "\\|")) |"' "$RUNNER_TEMP/checks.json" || echo "| (unreadable) | error | see log |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/checks.json"
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-results
+          path: ${{ runner.temp }}/checks.json
+          if-no-files-found: ignore
+
+  review:
+    name: agent-review
+    needs: checks
+    # Only on the label, and only for branches in this repo (fork PRs get no secrets).
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'factory:review' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the factory
+        if: env.FACTORY_REPO != github.repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FACTORY_REPO }}
+          ref: ${{ env.FACTORY_REF }}
+          path: .factory-tool
+          persist-credentials: false
+
+      - name: Locate the factory
+        run: |
+          if [ "$FACTORY_REPO" = "$GITHUB_REPOSITORY" ]; then dir="$GITHUB_WORKSPACE"; else dir="$GITHUB_WORKSPACE/.factory-tool"; fi
+          echo "FACTORY_DIR=$dir" >> "$GITHUB_ENV"
+          echo "REVIEW_DIR=$RUNNER_TEMP/review" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the orchestrator
+        working-directory: ${{ env.FACTORY_DIR }}
+        run: npm ci && npm run build -w orchestrator
+
+      - name: Build the reviewer prompt
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" prompt \
+            --base "origin/$BASE_REF" --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md" \
+            --out "$REVIEW_DIR" "$GITHUB_WORKSPACE" | tee "$REVIEW_DIR.risk.json"
+          bytes=$(wc -c < "$REVIEW_DIR/prompt.md")
+          if [ "$bytes" -gt "$MAX_PROMPT_BYTES" ]; then
+            printf '## Factory review: not run\n\nThe diff is too large to review (%s bytes > %s). Split the PR.\n' \
+              "$bytes" "$MAX_PROMPT_BYTES" > "$REVIEW_DIR/summary.md"
+            echo "SKIP_MODEL=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run the reviewer
+        if: env.SKIP_MODEL != '1'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::Add the CLAUDE_CODE_OAUTH_TOKEN repo secret (claude setup-token) to use factory:review."
+            exit 1
+          fi
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          # Read-only reviewer. Project settings, hooks and MCP servers from the PR are not loaded, and it
+          # can't read process or runner files outside the checkout.
+          claude -p --model "$REVIEW_MODEL" --output-format json \
+            --setting-sources user --strict-mcp-config --no-session-persistence \
+            --append-system-prompt "$(cat "$REVIEW_DIR/system.md")" \
+            --allowedTools "Read,Grep,Glob" \
+            --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Read(//proc/**),Read(//home/runner/.claude/**),Read(//home/runner/.config/**),Read(//home/runner/work/_temp/**)" \
+            < "$REVIEW_DIR/prompt.md" > "$REVIEW_DIR/reply.json"
+
+      - name: Check the findings
+        id: parse
+        if: env.SKIP_MODEL != '1'
+        run: |
+          set +e
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" parse \
+            --brief "$REVIEW_DIR/brief.json" --reply "$REVIEW_DIR/reply.json" --markdown "$REVIEW_DIR/summary.md" \
+            > "$REVIEW_DIR/findings.json"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Post the review
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ ! -s "$REVIEW_DIR/summary.md" ]; then
+            printf '## Factory review: failed\n\nThe review did not finish; see the workflow log. Treat this PR as unreviewed.\n' > "$REVIEW_DIR/summary.md"
+          fi
+          cat "$REVIEW_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$REVIEW_DIR/summary.md"
+          # One label = one review: remove it so the next review is an explicit request.
+          gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$REVIEW_LABEL" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-findings
+          path: |
+            ${{ runner.temp }}/review/findings.json
+            ${{ runner.temp }}/review/summary.md
+            ${{ runner.temp }}/review.risk.json
+          if-no-files-found: ignore
+
+      - name: Fail on blocking findings
+        if: always()
+        env:
+          CODE: ${{ steps.parse.outputs.code }}
+        run: |
+          case "$CODE" in
+            0) echo "No blocking findings." ;;
+            1) echo "::error::Blocking review findings; see the PR comment."; exit 1 ;;
+            *) echo "::error::Review did not produce trusted findings; the PR is unreviewed."; exit 1 ;;
+          esac

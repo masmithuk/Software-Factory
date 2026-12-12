@@ -1,0 +1,9 @@
+# gitleaks settings for the demo app's secret scan (#20).
+# Keeps the default rules; skips generated output, which the build step writes
+# before the scan runs (Next.js puts random preview keys in .next/).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Generated build output and installed packages"
+paths = ['''^\.next/''', '''(^|/)node_modules/''']

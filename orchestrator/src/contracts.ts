@@ -186,7 +186,7 @@ export interface UsageEntry {
   tokens: { input: number; output: number; cache_read?: number; cache_write?: number };
   context_loaded?: string[];
   cost_usd?: number;
-  outcome: "ok" | "failed" | "cap-hit" | "escalated" | "aborted";
+  outcome: "ok" | "failed" | "cap-hit" | "escalated" | "aborted" | "usage_unknown";
 }
 
 // ---- fingerprint classifier (#10) ----

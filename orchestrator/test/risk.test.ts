@@ -255,6 +255,16 @@ describe("work-item tier file (ADR 0011)", () => {
     expect(JSON.parse(await readFile(join(root, WORK_ITEM_FILE), "utf8"))).toEqual({ tier: "high" });
   });
 
+  it("writes the work item id too when given, for the usage recorder (#52)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "risk-"));
+    await writeWorkItemTier(root, "low", "#52");
+    expect(JSON.parse(await readFile(join(root, WORK_ITEM_FILE), "utf8"))).toEqual({ id: "#52", tier: "low" });
+  });
+
+  it("refuses an invalid work item id", async () => {
+    await expect(writeWorkItemTier(tmpdir(), "low", "52" as `#${number}`)).rejects.toThrow(/invalid work item id/);
+  });
+
   it("refuses an invalid tier", async () => {
     await expect(writeWorkItemTier(tmpdir(), "critical" as RiskTier)).rejects.toThrow(/invalid risk tier/);
   });

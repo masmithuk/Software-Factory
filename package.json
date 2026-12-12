@@ -9,6 +9,7 @@
     "orchestrator",
     "plugins/factory-core/hooks/data-guard",
     "plugins/factory-core/hooks/core-safety",
+    "plugins/factory-core/hooks/usage-recorder",
     "evals"
   ],
   "scripts": {

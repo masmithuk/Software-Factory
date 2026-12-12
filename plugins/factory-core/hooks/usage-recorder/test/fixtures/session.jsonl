@@ -1,0 +1,9 @@
+{"type":"user","uuid":"u1","sessionId":"s-test","message":{"role":"user","content":"sample prompt"}}
+{"type":"assistant","uuid":"a1","requestId":"req_1","isSidechain":false,"message":{"id":"msg_1","model":"claude-sonnet-test","role":"assistant","content":[{"type":"thinking","thinking":"sample"}],"usage":{"input_tokens":100,"cache_creation_input_tokens":50,"cache_read_input_tokens":1000,"output_tokens":5}}}
+{"type":"assistant","uuid":"a2","requestId":"req_1","isSidechain":false,"message":{"id":"msg_1","model":"claude-sonnet-test","role":"assistant","content":[{"type":"text","text":"sample reply"}],"usage":{"input_tokens":100,"cache_creation_input_tokens":50,"cache_read_input_tokens":1000,"output_tokens":40}}}
+{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","content":"sample output"}]}}
+{"type":"assistant","uuid":"a3","requestId":"req_2","isSidechain":false,"message":{"id":"msg_2","model":"claude-sonnet-test","role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":20,"cache_creation_input_tokens":0,"cache_read_input_tokens":1100,"output_tokens":10}}}
+{"type":"assistant","uuid":"a4","requestId":"req_3","isSidechain":false,"message":{"id":"msg_3","model":"claude-haiku-test","role":"assistant","content":[{"type":"text","text":"short"}],"usage":{"input_tokens":7,"output_tokens":3}}}
+{"type":"assistant","uuid":"a5","isSidechain":true,"message":{"id":"msg_side","model":"claude-sonnet-test","content":[],"usage":{"input_tokens":999,"output_tokens":999}}}
+{"type":"assistant","uuid":"a6","message":{"id":"msg_syn","model":"<synthetic>","content":[{"type":"text","text":"interrupted"}],"usage":{"input_tokens":0,"output_tokens":0}}}
+{"type":"system","uuid":"x1","content":"sample"}

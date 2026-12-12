@@ -1,7 +1,7 @@
 // Forced failures (#29): copy the committed dist/, break it, and run each hook as Claude Code
 // would. Every unexpected outcome must block with exit 2 (ADR 0012: safety hooks fail closed).
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,7 +94,11 @@ describe("hooks.json", () => {
   it("runs only compiled JS and blocks if node itself fails", () => {
     expect(commands.length).toBeGreaterThan(0);
     for (const c of commands) {
-      expect(c, c).toMatch(/^node "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/[^"]+\/dist\/bin\/[^"]+\.js" \|\| exit 2$/);
+      const pkgName = /\/hooks\/([^/"]+)\/dist\//.exec(c)?.[1] ?? "";
+      // Only packages built on the fail-open launcher (non-safety hooks, ADR 0012 #52) may let a node failure through.
+      const failsOpen = existsSync(join(hooksDir, pkgName, "src/fail-open.ts")) && !existsSync(join(hooksDir, pkgName, "src/fail-closed.ts"));
+      const tail = failsOpen ? "exit 0" : "exit 2";
+      expect(c, c).toMatch(new RegExp(`^node "\\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/[^"]+/dist/bin/[^"]+\\.js" \\|\\| ${tail}$`));
     }
   });
 

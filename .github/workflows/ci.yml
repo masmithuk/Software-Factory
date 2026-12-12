@@ -26,3 +26,13 @@ jobs:
       - run: npm run check:claude-md
       - run: npm run check:hooks-dist
       - run: npm run check:orchestrator-entry
+      # Usage log (#52, design §11): upload whatever agent runs in this job recorded,
+      # even when an earlier step failed. No file, no artifact.
+      - name: Upload usage log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: factory-usage
+          path: .factory/usage.jsonl
+          if-no-files-found: ignore
+          include-hidden-files: true

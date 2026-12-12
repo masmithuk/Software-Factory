@@ -169,11 +169,15 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
   };
 }
 
-/** Records the work item's tier for the protected-paths hook (ADR 0011). Orchestrator only. */
-export async function writeWorkItemTier(repoRoot: string, tier: RiskTier): Promise<string> {
+/**
+ * Records the active work item for hooks: its tier for protected paths (ADR 0011) and,
+ * when given, its id so the usage recorder can attribute runs (#52). Orchestrator only.
+ */
+export async function writeWorkItemTier(repoRoot: string, tier: RiskTier, id?: WorkItemId): Promise<string> {
   if (!TIERS.includes(tier)) throw new Error(`invalid risk tier: ${String(tier)}`);
+  if (id !== undefined && !/^#[0-9]+$/.test(id)) throw new Error(`invalid work item id: ${String(id)}`);
   const file = join(repoRoot, WORK_ITEM_FILE);
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, `${JSON.stringify({ tier })}\n`, "utf8");
+  await writeFile(file, `${JSON.stringify(id === undefined ? { tier } : { id, tier })}\n`, "utf8");
   return file;
 }

@@ -91,6 +91,84 @@ describe("resume to each allowed state", () => {
   });
 });
 
+describe("repeat-fingerprint detection after resume (#59)", () => {
+  const KEY = "null-handling|orchestrator|unchecked optional access";
+  const reviewWith = (id: string): WorkEvent => ({
+    type: "review_done",
+    findings: {
+      work_item: ID,
+      reviewer: "reviewer-lite",
+      model: "sonnet",
+      risk_tier: "medium",
+      files_reviewed: ["orchestrator/src/example.ts"],
+      findings: [
+        {
+          id,
+          severity: "blocking",
+          file: "orchestrator/src/example.ts",
+          line: 1,
+          category: "null-handling",
+          message: "Value may be undefined.",
+          fingerprint_candidate: {
+            category: "null-handling",
+            detail: "unchecked optional access",
+            area: "orchestrator",
+            paths: ["orchestrator/src/example.ts"],
+            source: "review",
+            date: "2026-12-11",
+          },
+        },
+      ],
+    },
+  });
+  const seen = (): WorkItem => blocked({ fix_rounds: 1, seen_fingerprints: [KEY] });
+  const resumeTo = (item: WorkItem, fix_rounds: "reset" | "keep"): WorkItem =>
+    apply(item, { type: "resume", to: "checks", fix_rounds, resolution: byHuman() });
+  const passChecks = (item: WorkItem): WorkItem =>
+    apply(item, { type: "checks_done", results: { work_item: ID, revision: "abc1234", checks: [{ name: "unit", kind: "other", status: "pass" }] } });
+  /** Resume, then checks pass and the item reaches review. */
+  const resumedToReview = (fix_rounds: "reset" | "keep"): WorkItem => passChecks(resumeTo(seen(), fix_rounds));
+  /** A failed review sends the item to fixing; the fixer and checks bring it back to review. */
+  const backToReview = (item: WorkItem): WorkItem =>
+    passChecks(
+      apply(item, {
+        type: "fix_done",
+        result: { work_item: ID, model: "sonnet", round: item.fix_rounds, outcomes: [{ finding_id: "F1", status: "fixed" }], changed_files: ["orchestrator/src/example.ts"] },
+      }),
+    );
+
+  it("reset: earlier fingerprints are cleared, so the first post-resume occurrence does not block", () => {
+    const item = apply(resumedToReview("reset"), reviewWith("F1"));
+    expect(item.state).toBe("fixing");
+    expect(item.seen_fingerprints).toEqual([KEY]);
+  });
+
+  it("reset: a second post-resume occurrence blocks", () => {
+    let item = apply(resumedToReview("reset"), reviewWith("F1"));
+    item = apply(backToReview(item), reviewWith("F2"));
+    expect(item.state).toBe("blocked");
+    expect(item.blocked?.reason).toBe("repeat-fingerprint");
+  });
+
+  it("keep: earlier occurrences still count, so the first post-resume occurrence blocks", () => {
+    const item = apply(resumedToReview("keep"), reviewWith("F1"));
+    expect(item.state).toBe("blocked");
+    expect(item.blocked?.reason).toBe("repeat-fingerprint");
+  });
+
+  it("reset: the cleared list is kept in history for the record", () => {
+    const item = resumeTo(seen(), "reset");
+    expect(item.seen_fingerprints).toEqual([]);
+    expect(item.history.at(-1)?.note).toContain(`repeat fingerprints reset, cleared: ${KEY}`);
+  });
+
+  it("keep: the list is unchanged and history says it was kept", () => {
+    const item = resumeTo(seen(), "keep");
+    expect(item.seen_fingerprints).toEqual([KEY]);
+    expect(item.history.at(-1)?.note).toContain("fix rounds keep; repeat fingerprints kept");
+  });
+});
+
 describe("abandon", () => {
   it("closes the item as abandoned, a terminal state", () => {
     const item = apply(blocked(), { type: "abandon", resolution: byHuman({ reason: "no longer wanted", via: "issue-close" }) });
@@ -118,7 +196,7 @@ describe("history and provenance record who, when, why", () => {
       event: "resume",
       from: "blocked",
       to: "fixing",
-      note: "resumed by test-owner (fix rounds reset): root cause fixed by hand",
+      note: "resumed by test-owner (fix rounds reset; repeat fingerprints reset): root cause fixed by hand",
     });
     expect(item.resolutions).toEqual([
       {

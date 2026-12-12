@@ -29,6 +29,9 @@
       "items": { "type": "string", "minLength": 1 }
     },
     "cost_usd": { "type": "number", "minimum": 0 },
-    "outcome": { "enum": ["ok", "failed", "cap-hit", "escalated", "aborted"] }
+    "outcome": {
+      "description": "usage_unknown: the run happened but its token usage could not be read (tokens are 0; #52).",
+      "enum": ["ok", "failed", "cap-hit", "escalated", "aborted", "usage_unknown"]
+    }
   }
 }

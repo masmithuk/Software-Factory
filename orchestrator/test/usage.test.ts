@@ -1,7 +1,9 @@
 // All fixture data is synthetic. No live data.
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type FactoryConfig } from "../src/config.js";
 import type { UsageEntry } from "../src/contracts.js";
@@ -13,6 +15,8 @@ import {
   checkCap,
   readUsage,
   recordUsage,
+  summariseUsage,
+  USAGE_LOG,
   workItemTokens,
 } from "../src/usage.js";
 
@@ -141,5 +145,42 @@ describe("recordUsage", () => {
     const t = transition({ ...newWorkItem("#16"), state: "building" }, r.event!, config, NOW);
     if (!t.ok) throw new Error(t.error);
     expect(t.item.blocked).toMatchObject({ reason: "cost-cap", notify: false });
+  });
+});
+
+describe("summariseUsage", () => {
+  it("counts usage_unknown runs instead of dropping them (#52)", () => {
+    const s = summariseUsage([
+      run(),
+      run({ outcome: "usage_unknown", model: "unknown", tokens: { input: 0, output: 0 } }),
+      run({ outcome: "failed", tokens: { input: 10, output: 5, cache_read: 999 } }),
+    ]);
+    expect(s).toEqual({ runs: 3, tokens: 1015, by_outcome: { ok: 1, usage_unknown: 1, failed: 1 }, usage_unknown: 1 });
+  });
+
+  it("is all zeros for an empty log", () => {
+    expect(summariseUsage([])).toEqual({ runs: 0, tokens: 0, by_outcome: {}, usage_unknown: 0 });
+  });
+});
+
+describe("usage-recorder hook rows (#52)", () => {
+  const hookDir = fileURLToPath(new URL("../../plugins/factory-core/hooks/usage-recorder/", import.meta.url));
+
+  it("uses the same log path as the orchestrator", async () => {
+    expect(await readFile(join(hookDir, "src/record.ts"), "utf8")).toContain(`USAGE_LOG = "${USAGE_LOG}"`);
+  });
+
+  it.each(["session.jsonl", "no-usage.jsonl"])("rows the compiled hook writes for %s pass the usage-entry contract", async (fixture) => {
+    await mkdir(join(dir, ".git"));
+    await writeFile(join(dir, ".git/HEAD"), "ref: refs/heads/feat/52-record-usage\n");
+    const r = spawnSync("node", [join(hookDir, "dist/bin/record-usage.js")], {
+      input: JSON.stringify({ session_id: fixture, cwd: dir, hook_event_name: "Stop", transcript_path: join(hookDir, "test/fixtures", fixture) }),
+      encoding: "utf8",
+      env: { ...process.env, TMPDIR: dir },
+    });
+    expect(r.status).toBe(0);
+    const entries = await readUsage(join(dir, USAGE_LOG)); // throws if any line breaks the contract
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every((e) => e.work_item === "#52")).toBe(true);
   });
 });

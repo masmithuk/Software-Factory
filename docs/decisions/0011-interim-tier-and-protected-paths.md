@@ -12,7 +12,7 @@ The protected-paths hook (#6) must know which paths are protected and the curren
   - **never** (agents may not edit at any tier): `.factory/data-clearance.yml`, `.factory/state/**`
   - **high**: `.factory/**`, `.github/**`, `**/CODEOWNERS`, `.claude-plugin/**`, `plugins/*/hooks/**`, and every `risk.paths.high` glob
 - Config can only add protected paths. It cannot remove the built-in ones.
-- **Current tier** is read from `.factory/state/work-item.json` (`{ "tier": "low" | "medium" | "high" }`), written only by the orchestrator via `writeWorkItemTier()` in `orchestrator/src/risk.ts`, from `computeRisk()` (design §6).
+- **Current tier** is read from `.factory/state/work-item.json` (`{ "tier": "low" | "medium" | "high", "id"?: "#<n>" }`; `id` added in #52 for the usage recorder), written only by the orchestrator via `writeWorkItemTier()` in `orchestrator/src/risk.ts`, from `computeRisk()` (design §6).
 - **Fail safe:** a missing, unreadable or invalid tier counts as **low**.
 
 ## Consequences

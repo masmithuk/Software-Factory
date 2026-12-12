@@ -82,3 +82,23 @@ export async function recordUsage(file: string, entry: UsageEntry, config: Facto
     ...(event ? { event } : {}),
   };
 }
+
+export interface UsageSummary {
+  runs: number;
+  /** Capped tokens across all runs (see `cappedTokens`). */
+  tokens: number;
+  by_outcome: Partial<Record<UsageEntry["outcome"], number>>;
+  /** Runs recorded without readable token usage (#52). Their tokens are unknown, so `tokens` is a lower bound when this is above 0. */
+  usage_unknown: number;
+}
+
+/** Totals for reports such as the weekly digest (design §10–11). Runs with unknown usage are counted, not dropped. */
+export function summariseUsage(entries: readonly UsageEntry[]): UsageSummary {
+  const by_outcome: UsageSummary["by_outcome"] = {};
+  let tokens = 0;
+  for (const e of entries) {
+    by_outcome[e.outcome] = (by_outcome[e.outcome] ?? 0) + 1;
+    tokens += cappedTokens(e.tokens);
+  }
+  return { runs: entries.length, tokens, by_outcome, usage_unknown: by_outcome.usage_unknown ?? 0 };
+}

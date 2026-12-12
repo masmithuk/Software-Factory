@@ -236,6 +236,10 @@ describe("contracts", () => {
     expect(validate("usage-entry", { ...usage, timestamp: "11/12/2026" }).ok).toBe(false);
   });
 
+  it("usage accepts usage_unknown, the outcome for runs whose tokens could not be read (#52)", () => {
+    expect(validate("usage-entry", { ...usage, outcome: "usage_unknown", tokens: { input: 0, output: 0 } }).ok).toBe(true);
+  });
+
   it("validates usage.jsonl line by line", () => {
     const good = `${JSON.stringify(usage)}\n${JSON.stringify({ ...usage, outcome: "cap-hit" })}\n`;
     const g = validateJsonl("usage-entry", good);

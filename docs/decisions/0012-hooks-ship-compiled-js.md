@@ -18,6 +18,13 @@ Claude Code blocks a tool call only on exit code 2. Any other exit, a crash befo
 - `hooks.json` runs every hook as `node "…" || exit 2`, so a missing or broken `node` also blocks. This needs a POSIX shell (Git Bash on Windows, which Claude Code uses there).
 - Every hook package keeps an identical copy of `fail-closed.ts` (a test checks this), and has tests that break its compiled `dist/` in each of these ways and assert exit 2.
 
+## Non-safety hooks fail open (amended 2026-12-12, #52)
+Some hooks only record or report, such as the usage recorder (`hooks/usage-recorder/`, Stop and SubagentStop). Blocking work because bookkeeping failed would cost more than a missing row, so these fail **open**:
+- They ship compiled `dist/` with no runtime dependencies, like every other hook package.
+- Their `src/bin/*.ts` entry imports only `fail-open.ts` (Node built-ins only) and loads the real hook with a dynamic `import()`. On load failure, errors, any non-zero exit, or the 25s watchdog, the launcher logs to stderr, flags a `[factory:<hook>] … Not blocking` `systemMessage`, and exits 0.
+- `hooks.json` runs them as `node "…" || exit 0`, so a missing `node` doesn't block either.
+- They don't carry `fail-closed.ts`; the identical-copy rule above applies to safety hook packages only. Their tests break the compiled `dist/` in the same ways and assert exit 0.
+
 `hooks/data-guard` was the one package running `.ts` directly (needs Node 22.18+); it now ships `dist/` like the others (#29).
 
 ## Consequences

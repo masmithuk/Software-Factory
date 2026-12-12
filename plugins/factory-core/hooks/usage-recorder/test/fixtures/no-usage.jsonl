@@ -1,0 +1,2 @@
+{"type":"user","uuid":"u1","message":{"role":"user","content":"sample prompt"}}
+{"type":"assistant","uuid":"a1","message":{"id":"msg_1","model":"claude-sonnet-test","role":"assistant","content":[{"type":"text","text":"sample reply"}]}}

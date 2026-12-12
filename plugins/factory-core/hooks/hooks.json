@@ -1,5 +1,5 @@
 {
-  "description": "factory-core safety hooks. Live-data guard (#5): design §8, ADR 0004. Core safety (#6): secrets, protected paths, git safety, tests-must-run; ADR 0011, 0012.",
+  "description": "factory-core safety hooks. Live-data guard (#5): design §8, ADR 0004. Core safety (#6): secrets, protected paths, git safety, tests-must-run; ADR 0011, 0012. Usage recorder (#52): Stop/SubagentStop, fails open (ADR 0012).",
   "hooks": {
     "PreToolUse": [
       {
@@ -69,6 +69,15 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/usage-recorder/dist/bin/record-usage.js\" || exit 0",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "SubagentStop": [
@@ -77,6 +86,15 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/require-tests.js\" || exit 2",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/usage-recorder/dist/bin/record-usage.js\" || exit 0",
             "timeout": 30
           }
         ]

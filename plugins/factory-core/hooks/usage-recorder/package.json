@@ -1,0 +1,17 @@
+{
+  "name": "@software-factory/usage-recorder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "factory-core usage recorder hook (#52). Not a safety hook: fails open. dist/ is committed (ADR 0012).",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

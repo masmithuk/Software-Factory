@@ -1,0 +1,116 @@
+# Software Factory — resume or abandon a blocked work item (#58, design §4, §7, ADR 0002, ADR 0007).
+#
+# A person acts on a `factory:blocked` escalation issue:
+#   label  factory:resume-building | factory:resume-fixing | factory:resume-checks   → resume there
+#          add factory:reset-counters first (or together) to reset the fix-round counter
+#   close  as "not planned"                                                          → abandon
+# The orchestrator checks the actor is a person with write access (bots, github-actions[bot] and the
+# factory's own account are rejected), applies the change to the work item, and records who/when/why in
+# its history and provenance. Rejections are logged and explained in an issue comment.
+# No model calls; no secrets beyond the workflow's own token.
+#
+# Setup: copy this file to .github/workflows/factory-resolve.yml, set the `# per-repo` lines, and create
+# the labels above. Lines ending `# per-repo` are the only ones that differ between repos (a test checks).
+name: Factory resolve
+
+on:
+  issues:
+    types: [labeled, closed]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: factory-resolve-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+env:
+  FACTORY_REPO: masmithuk/software-factory      # per-repo
+  FACTORY_REF: main                             # per-repo: pin a release tag or commit SHA
+  STATE_DIR: .factory/state                     # per-repo: where work-item state lives
+  FACTORY_LOGINS: ""                            # per-repo: comma-separated accounts the factory acts as
+
+jobs:
+  resolve:
+    name: resolve-blocked
+    if: >-
+      contains(github.event.issue.labels.*.name, 'factory:blocked') &&
+      github.event.issue.pull_request == null &&
+      (github.event.action == 'closed' || startsWith(github.event.label.name, 'factory:resume-'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Get the factory
+        if: env.FACTORY_REPO != github.repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FACTORY_REPO }}
+          ref: ${{ env.FACTORY_REF }}
+          path: .factory-tool
+          persist-credentials: false
+
+      - name: Locate the factory
+        run: |
+          if [ "${FACTORY_REPO,,}" = "${GITHUB_REPOSITORY,,}" ]; then dir="$GITHUB_WORKSPACE"; else dir="$GITHUB_WORKSPACE/.factory-tool"; fi
+          echo "FACTORY_DIR=$dir" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the orchestrator
+        working-directory: ${{ env.FACTORY_DIR }}
+        run: npm ci && npm run build -w orchestrator
+
+      # The event payload is read from $GITHUB_EVENT_PATH, never inlined into a script.
+      - name: Apply the resolution
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/resolve.js" --event "$GITHUB_EVENT_PATH" \
+            --repo "$GITHUB_REPOSITORY" --state-dir "$STATE_DIR" --factory-logins "$FACTORY_LOGINS" \
+            "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/resolution.json"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/resolution.json"
+          if [ "$code" -ge 2 ]; then echo "::error::Resolver failed; the work item is unchanged."; exit 1; fi
+
+      - name: Update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          f="$RUNNER_TEMP/resolution.json"
+          outcome=$(jq -r '.outcome' "$f")
+          case "$outcome" in
+            ignored) echo "Ignored: $(jq -r '.why' "$f")"; exit 0 ;;
+            rejected) echo "::warning::Factory resolution rejected on #$ISSUE: $(jq -r '.why' "$f")" ;;
+          esac
+          jq -r '.comment' "$f" > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+          if [ "$outcome" = "applied" ]; then
+            for label in $(jq -r '.remove_labels[]' "$f"); do
+              gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label "$label"
+            done
+            if [ "$(jq -r '.close' "$f")" = "true" ]; then
+              gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY" --reason completed
+            fi
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resolution
+          path: ${{ runner.temp }}/resolution.json
+          if-no-files-found: ignore

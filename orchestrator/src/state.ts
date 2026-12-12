@@ -409,17 +409,23 @@ function resolve(
     return { reject: "resume must say whether to reset or keep the fix-round counter" };
   }
   const record: ResolutionRecord = { action: "resume", ...base, to: event.to, fix_rounds: event.fix_rounds };
-  const kept = event.fix_rounds === "reset" ? 0 : item.fix_rounds;
+  const reset = event.fix_rounds === "reset";
+  const kept = reset ? 0 : item.fix_rounds;
   // Entering `fixing` starts a fix round, as it does from checks or review.
   const rounds = event.to === "fixing" ? kept + 1 : kept;
+  // Reset also restarts repeat-fingerprint detection (#59): only occurrences after
+  // the resume count. The cleared list stays in history for the record.
+  const cleared = item.seen_fingerprints.length ? `, cleared: ${item.seen_fingerprints.join(", ")}` : "";
+  const fingerprints = reset ? `repeat fingerprints reset${cleared}` : "repeat fingerprints kept";
   return {
     to: event.to,
-    note: `resumed by ${login} (fix rounds ${event.fix_rounds}): ${reason}`,
+    note: `resumed by ${login} (fix rounds ${event.fix_rounds}; ${fingerprints}): ${reason}`,
     patch: {
       blocked: undefined,
       // A person may have changed code by hand: the next review covers the whole change.
       rereview_files: undefined,
       fix_rounds: rounds,
+      ...(reset ? { seen_fingerprints: [] } : {}),
       resolutions: [...(item.resolutions ?? []), record],
     },
   };

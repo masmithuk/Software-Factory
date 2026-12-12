@@ -229,3 +229,23 @@ describe("review CLI", () => {
     expect(run(["nope"]).code).toBe(2);
   });
 });
+
+describe("factory workflow", () => {
+  const template = readFileSync(here("../../templates/.github/workflows/factory.yml"), "utf8");
+  const live = readFileSync(here("../../.github/workflows/factory.yml"), "utf8");
+  const shared = (s: string) => s.split("\n").filter((l) => !/# per-repo\b/.test(l));
+
+  it("this repo's copy matches the template apart from `# per-repo` lines", () => {
+    expect(shared(live)).toEqual(shared(template));
+    expect(live).toMatch(/^ {2}APP_DIR: demo-app\b/m);
+  });
+
+  it("gates the agent review on the label and never inlines the PR body into a script", () => {
+    expect(template).toMatch(/github\.event\.label\.name == 'factory:review'/);
+    expect(template).toContain("needs: checks");
+    for (const line of template.split("\n")) {
+      if (line.includes("github.event.pull_request.body")) expect(line).toMatch(/^\s+PR_BODY: \$\{\{/);
+    }
+    expect(template).not.toMatch(/ANTHROPIC_API_KEY/);
+  });
+});

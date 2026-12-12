@@ -1,0 +1,12 @@
+{"timestamp": "2026-12-02T11:00:00Z", "work_item": "#24", "stage": "build", "task": "implement", "model": "sonnet", "tokens": {"input": 9000, "output": 2000}, "outcome": "ok", "cost_usd": 0.06}
+{"timestamp": "2026-12-07T11:00:00Z", "work_item": "#21", "stage": "build", "task": "implement", "model": "sonnet", "tokens": {"input": 30000, "output": 6000}, "outcome": "ok", "cost_usd": 0.18}
+{"timestamp": "2026-12-07T13:00:00Z", "work_item": "#21", "stage": "review", "task": "review", "model": "sonnet", "tokens": {"input": 20000, "output": 2000}, "outcome": "ok", "cost_usd": 0.09}
+{"timestamp": "2026-12-08T11:00:00Z", "work_item": "#22", "stage": "build", "task": "implement", "model": "sonnet", "tokens": {"input": 40000, "output": 8000}, "outcome": "ok", "cost_usd": 0.24}
+{"timestamp": "2026-12-08T13:00:00Z", "work_item": "#22", "stage": "fix", "task": "fix", "model": "sonnet", "tokens": {"input": 25000, "output": 5000}, "outcome": "ok", "cost_usd": 0.15}
+{"timestamp": "2026-12-09T10:00:00Z", "work_item": "#22", "stage": "fix", "task": "fix", "model": "sonnet", "tokens": {"input": 25000, "output": 5000}, "outcome": "ok", "cost_usd": 0.15}
+{"timestamp": "2026-12-09T12:00:00Z", "work_item": "#22", "stage": "fix", "task": "fix", "model": "sonnet", "tokens": {"input": 25000, "output": 5000}, "outcome": "escalated", "cost_usd": 0.15}
+{"timestamp": "2026-12-09T11:00:00Z", "work_item": "#23", "stage": "build", "task": "implement", "model": "sonnet", "tokens": {"input": 180000, "output": 20000, "cache_write": 10000}, "outcome": "cap-hit", "cost_usd": 0.84}
+{"timestamp": "2026-12-10T10:00:00Z", "work_item": "#23", "stage": "build", "task": "implement", "model": "sonnet", "tokens": {"input": 15000, "output": 3000}, "outcome": "ok", "cost_usd": 0.09}
+{"timestamp": "2026-12-11T10:00:00Z", "work_item": "#23", "stage": "provenance", "task": "summary", "model": "haiku", "tokens": {"input": 3000, "output": 400}, "outcome": "ok", "cost_usd": 0.01}
+{"timestamp": "2026-12-11T11:00:00Z", "work_item": "#25", "stage": "build", "task": "implement", "model": "sonnet", "tokens": {"input": 35000, "output": 7000}, "outcome": "ok"}
+{"timestamp": "2026-12-14T09:00:00Z", "work_item": "#25", "stage": "review", "task": "review", "model": "sonnet", "tokens": {"input": 20000, "output": 2000}, "outcome": "ok", "cost_usd": 0.09}

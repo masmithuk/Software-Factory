@@ -1,0 +1,5 @@
+{"category": "null-handling", "detail": "Optional value used before a presence check.", "area": "demo-app", "paths": ["demo-app/src/basket.ts"], "source": "review", "date": "2026-11-20", "fix_ref": "demo-fix-1"}
+{"category": "null-handling", "detail": "Optional value used before a presence check.", "area": "demo-app", "paths": ["demo-app/src/checkout.ts"], "source": "review", "date": "2026-12-08", "fix_ref": "demo-fix-2"}
+{"category": "null-handling", "detail": "Optional value used before a presence check.", "area": "demo-app", "paths": ["demo-app/src/labels.ts"], "source": "review", "date": "2026-12-09", "fix_ref": "demo-fix-3"}
+{"category": "a11y-label", "detail": "Form input has no label.", "area": "demo-app", "paths": ["demo-app/src/app/page.tsx"], "source": "check", "date": "2026-12-10"}
+{"category": "style-rule", "detail": "Inconsistent import order.", "area": "orchestrator", "paths": ["orchestrator/src/glob.ts"], "source": "check", "date": "2026-11-02"}

@@ -1,0 +1,45 @@
+{
+  "id": "#21",
+  "state": "merged",
+  "risk_tier": "medium",
+  "fix_rounds": 0,
+  "seen_fingerprints": [],
+  "history": [
+    {
+      "at": "2026-12-07T09:00:00.000Z",
+      "event": "intake_checked",
+      "from": "intake",
+      "to": "planned"
+    },
+    {
+      "at": "2026-12-07T10:00:00.000Z",
+      "event": "plan_ready",
+      "from": "planned",
+      "to": "building"
+    },
+    {
+      "at": "2026-12-07T11:00:00.000Z",
+      "event": "build_done",
+      "from": "building",
+      "to": "checks"
+    },
+    {
+      "at": "2026-12-07T12:00:00.000Z",
+      "event": "checks_done",
+      "from": "checks",
+      "to": "review"
+    },
+    {
+      "at": "2026-12-07T13:00:00.000Z",
+      "event": "review_done",
+      "from": "review",
+      "to": "ready"
+    },
+    {
+      "at": "2026-12-08T15:00:00.000Z",
+      "event": "merged",
+      "from": "ready",
+      "to": "merged"
+    }
+  ]
+}

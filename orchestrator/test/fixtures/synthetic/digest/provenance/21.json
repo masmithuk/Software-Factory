@@ -1,0 +1,40 @@
+{
+  "work_item": "#21",
+  "owner": "@demo-frontend-owner",
+  "summary": "The application list now shows a clear message when there are no applications, instead of an empty page.",
+  "plan": {
+    "ref": "#21 plan comment",
+    "approver": "@demo-frontend-owner"
+  },
+  "risk": {
+    "tier": "medium",
+    "reasons": [
+      "touches demo-app/src"
+    ]
+  },
+  "agents": [
+    {
+      "role": "implementer",
+      "model": "sonnet"
+    },
+    {
+      "role": "reviewer",
+      "model": "sonnet"
+    }
+  ],
+  "factory_version": "0.1.0",
+  "checks": [
+    {
+      "name": "vitest",
+      "status": "pass"
+    },
+    {
+      "name": "eslint",
+      "status": "pass"
+    }
+  ],
+  "merge_approver": "@demo-frontend-owner",
+  "deferred": [
+    "Empty-state wording not yet checked with content design"
+  ]
+}

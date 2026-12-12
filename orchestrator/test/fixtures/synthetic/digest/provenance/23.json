@@ -1,0 +1,38 @@
+{
+  "work_item": "#23",
+  "owner": "@demo-maintainer",
+  "summary": "The README now explains how to run the demo app locally.",
+  "plan": {
+    "ref": "#23 plan comment",
+    "approver": "@demo-maintainer"
+  },
+  "risk": {
+    "tier": "low",
+    "reasons": [
+      "docs only"
+    ]
+  },
+  "agents": [
+    {
+      "role": "implementer",
+      "model": "sonnet"
+    },
+    {
+      "role": "reviewer",
+      "model": "sonnet"
+    }
+  ],
+  "factory_version": "0.1.0",
+  "checks": [
+    {
+      "name": "vitest",
+      "status": "pass"
+    },
+    {
+      "name": "eslint",
+      "status": "pass"
+    }
+  ],
+  "merge_approver": "@demo-maintainer",
+  "deferred": []
+}

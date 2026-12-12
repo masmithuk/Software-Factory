@@ -1,0 +1,60 @@
+[
+  [
+    {
+      "number": 41,
+      "title": "Cap tokens per work item",
+      "body": "Add a token cap so fix loops stop. See ADR 0002.",
+      "html_url": "https://github.com/demo-org/demo-factory/issues/41",
+      "state": "closed",
+      "created_at": "2026-11-04T09:00:00Z",
+      "closed_at": "2026-11-06T09:00:00Z"
+    },
+    {
+      "number": 42,
+      "title": "Enforce the token cap in the orchestrator",
+      "body": "Closes #41. Blocks the item with reason cost-cap when the cap is hit.",
+      "html_url": "https://github.com/demo-org/demo-factory/pull/42",
+      "state": "closed",
+      "created_at": "2026-11-05T09:00:00Z",
+      "closed_at": "2026-11-06T09:00:00Z",
+      "pull_request": {
+        "merged_at": "2026-11-06T09:00:00Z"
+      }
+    },
+    {
+      "number": 43,
+      "title": "Release v0.2.0",
+      "body": "Tag v0.2.0. Includes #42 and #44.",
+      "html_url": "https://github.com/demo-org/demo-factory/issues/43",
+      "state": "closed",
+      "created_at": "2026-11-10T09:00:00Z",
+      "closed_at": "2026-11-10T12:00:00Z"
+    }
+  ],
+  [
+    {
+      "number": 44,
+      "title": "Add empty-state message to the application list",
+      "body": "Shows a message when there are no applications.",
+      "html_url": "https://github.com/demo-org/demo-factory/pull/44",
+      "state": "closed",
+      "created_at": "2026-11-08T09:00:00Z",
+      "closed_at": "2026-11-09T09:00:00Z",
+      "pull_request": {
+        "merged_at": "2026-11-09T09:00:00Z"
+      }
+    },
+    {
+      "number": 45,
+      "title": "Try auto-merge for low-risk docs",
+      "body": "Not doing this: humans merge (ADR 0001).",
+      "html_url": "https://github.com/demo-org/demo-factory/pull/45",
+      "state": "closed",
+      "created_at": "2026-11-08T09:00:00Z",
+      "closed_at": "2026-11-08T12:00:00Z",
+      "pull_request": {
+        "merged_at": null
+      }
+    }
+  ]
+]

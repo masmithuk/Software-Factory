@@ -1,0 +1,81 @@
+{
+  "id": "#22",
+  "state": "blocked",
+  "risk_tier": "high",
+  "fix_rounds": 3,
+  "seen_fingerprints": [
+    "null-handling|demo-app|Optional value used before a presence check."
+  ],
+  "history": [
+    {
+      "at": "2026-12-08T09:00:00.000Z",
+      "event": "intake_checked",
+      "from": "intake",
+      "to": "planned"
+    },
+    {
+      "at": "2026-12-08T10:00:00.000Z",
+      "event": "plan_ready",
+      "from": "planned",
+      "to": "building"
+    },
+    {
+      "at": "2026-12-08T11:00:00.000Z",
+      "event": "build_done",
+      "from": "building",
+      "to": "checks"
+    },
+    {
+      "at": "2026-12-08T12:00:00.000Z",
+      "event": "checks_done",
+      "from": "checks",
+      "to": "fixing",
+      "note": "1 failing check: vitest"
+    },
+    {
+      "at": "2026-12-08T13:00:00.000Z",
+      "event": "fix_done",
+      "from": "fixing",
+      "to": "checks"
+    },
+    {
+      "at": "2026-12-09T09:00:00.000Z",
+      "event": "checks_done",
+      "from": "checks",
+      "to": "fixing",
+      "note": "1 failing check: vitest"
+    },
+    {
+      "at": "2026-12-09T10:00:00.000Z",
+      "event": "fix_done",
+      "from": "fixing",
+      "to": "checks"
+    },
+    {
+      "at": "2026-12-09T11:00:00.000Z",
+      "event": "checks_done",
+      "from": "checks",
+      "to": "fixing",
+      "note": "1 failing check: vitest"
+    },
+    {
+      "at": "2026-12-09T12:00:00.000Z",
+      "event": "fix_done",
+      "from": "fixing",
+      "to": "checks"
+    },
+    {
+      "at": "2026-12-09T13:00:00.000Z",
+      "event": "checks_done",
+      "from": "checks",
+      "to": "blocked",
+      "note": "fix-round-cap: 3 fix rounds used and vitest still fails"
+    }
+  ],
+  "blocked": {
+    "reason": "fix-round-cap",
+    "detail": "3 fix rounds used and vitest still fails",
+    "from": "checks",
+    "notify": true
+  }
+}

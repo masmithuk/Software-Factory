@@ -18,7 +18,9 @@
     "recurrence": "npm run build && node dist/src/bin/recurrence.js",
     "checks": "npm run build && node dist/src/bin/checks.js",
     "usage": "npm run build && node dist/src/bin/usage.js",
-    "provenance": "npm run build && node dist/src/bin/provenance.js"
+    "provenance": "npm run build && node dist/src/bin/provenance.js",
+    "digest": "npm run build && node dist/src/bin/digest.js",
+    "explain": "npm run build && node dist/src/bin/explain.js"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

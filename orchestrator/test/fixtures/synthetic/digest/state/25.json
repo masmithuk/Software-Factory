@@ -1,0 +1,33 @@
+{
+  "id": "#25",
+  "state": "review",
+  "risk_tier": "high",
+  "fix_rounds": 0,
+  "seen_fingerprints": [],
+  "history": [
+    {
+      "at": "2026-12-10T09:00:00.000Z",
+      "event": "intake_checked",
+      "from": "intake",
+      "to": "planned"
+    },
+    {
+      "at": "2026-12-11T09:00:00.000Z",
+      "event": "plan_ready",
+      "from": "planned",
+      "to": "building"
+    },
+    {
+      "at": "2026-12-11T11:00:00.000Z",
+      "event": "build_done",
+      "from": "building",
+      "to": "checks"
+    },
+    {
+      "at": "2026-12-11T12:00:00.000Z",
+      "event": "checks_done",
+      "from": "checks",
+      "to": "review"
+    }
+  ]
+}

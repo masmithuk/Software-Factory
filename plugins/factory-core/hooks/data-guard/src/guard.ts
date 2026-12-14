@@ -149,7 +149,12 @@ export function handle(input: HookInput, deps: Deps): HookResult {
   } else if (event === "PostToolUse") {
     const skip = abs !== undefined && FILE_TOOLS.has(tool) && excluded(root, abs, show);
     if (!skip && input.tool_response !== undefined) {
-      findings = scanText(outputText(input.tool_response).slice(0, MAX_SCAN_BYTES));
+      const text = outputText(input.tool_response);
+      findings = scanText(text.slice(0, MAX_SCAN_BYTES));
+      // Like an oversized file: what isn't scanned is unknown, and unsure means real (#93).
+      if (Buffer.byteLength(text, "utf8") > MAX_SCAN_BYTES) {
+        findings.push({ type: "output-too-large-to-scan", confidence: "uncertain", line: 0 });
+      }
     }
   } else {
     return {};

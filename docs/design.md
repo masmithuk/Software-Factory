@@ -169,6 +169,7 @@ Layer 1 — hooks (deterministic, cannot be bypassed by agents):
 
 Layer 2 — clearance rule:
 - Test data must be synthetic (seeded generators) and live in marked fixture folders (e.g. `fixtures/synthetic/` containing a `.synthetic` marker). A marker only counts once it is on the default branch; one that exists only in the working copy is ignored.
+- Fixture emails use a reserved domain or `data_guard.synthetic_email_domain` from `.factory/config.yml`: a subdomain the org owns, with a null MX record (RFC 7505), never a domain someone else could register. The guard does not exempt it, so positive fixtures still trip it; a test fails on any other fixture email domain (#105).
 - Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR. The guard reads it from the default branch (`refs/remotes/origin/HEAD`, else `refs/remotes/origin/main`, fully qualified so a local tag or branch can't shadow them), never the working copy. git-safety blocks the commands that could move those refs locally or repoint origin (`update-ref`, `symbolic-ref` writes, `replace`, `remote add/set-url/set-head/...`, remote/url/include config, fetch/pull/push into explicit local refs), and protected-paths blocks direct writes under `.git/`. Format:
   ```yaml
   cleared:

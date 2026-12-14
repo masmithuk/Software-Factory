@@ -69,3 +69,12 @@ checks:
     dependency-audit: { enabled: true, format: npm-audit, command: "npm audit --json --audit-level=high" }
     # Needs a running UI and a .pa11yci file. Turn on for UI repos (or use format: axe).
     a11y:             { enabled: false, format: pa11y,    command: "npx --no-install pa11y-ci --json" }
+
+# Live-data guard (design §8).
+data_guard:
+  # Domain for synthetic fixture emails that must look real, e.g. positive fixtures the guard must
+  # catch (it exempts reserved domains such as example.com, .test and .invalid, so those can't be used).
+  # Set this to a subdomain YOUR org owns, e.g. fixtures.your-org.uk, and give it a null MX record
+  # (RFC 7505: `MX 0 .`) so mail to it is rejected. Never use a domain you don't own: someone else
+  # could register it and receive the mail. null (unset): fixture emails may only use reserved domains.
+  synthetic_email_domain: null

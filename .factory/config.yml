@@ -53,3 +53,8 @@ escalation:
 
 caps:
   max_tokens_per_task: 200000
+
+# Domain for synthetic fixture emails that must look real (design §8, #105). The owner controls
+# masmith.uk; fixtures.masmith.uk should carry a null MX record (RFC 7505: `MX 0 .`) so no mail lands.
+data_guard:
+  synthetic_email_domain: fixtures.masmith.uk

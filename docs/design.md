@@ -270,6 +270,7 @@ software-factory/
 │   ├── .factory/config.yml
 │   ├── .github/workflows/
 │   ├── .github/pull_request_template.md
+│   ├── .claude/settings.json  # pins the factory plugin release
 │   └── CLAUDE.md
 ├── demo-app/                  # React/Next.js + GOV.UK Frontend, synthetic data, seeded bugs
 ├── evals/                     # expected outcomes for seeded bugs and data samples

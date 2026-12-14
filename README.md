@@ -55,7 +55,7 @@ flowchart LR
 | Orchestrator | [`orchestrator/`](orchestrator/) | State machine, gate, risk tiers, config, contracts, usage and cost caps, escalation |
 | Core plugin (Lite) | [`plugins/factory-core/`](plugins/factory-core/) | Skills, reviewer/fixer/classifier/curator agents, safety hooks |
 | Enterprise add-on | [`plugins/factory-enterprise/`](plugins/factory-enterprise/) | Only ever tightens Core: stricter hooks, org rules and knowledge |
-| Templates | [`templates/`](templates/) | Files a repo adds to use the factory (`.factory/config.yml`, PR template, workflows) |
+| Templates | [`templates/`](templates/) | Files a repo adds to use the factory (`CLAUDE.md`, `.claude/settings.json`, `.factory/config.yml`, PR template, workflows) |
 | Demo app + evals | [`demo-app/`](demo-app/), [`evals/`](evals/) | Synthetic GOV.UK-style app with seeded bugs; measures what the factory catches |
 
 ## Install (Claude Code)

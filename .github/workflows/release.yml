@@ -5,9 +5,11 @@
 # vX.Y.Z tag on that commit and the GitHub Release with the eval report. So a v* tag only ever exists
 # for an evaluated commit: app repos pin the tag, not the Release page (#118).
 #
-# Pushing a v* tag yourself does nothing here, and the tag ruleset in .github/rulesets/release-tags.json
-# stops anyone but this workflow creating, moving or deleting v* tags. Apply it once (admin):
-#   gh api -X POST repos/masmithuk/software-factory/rulesets --input .github/rulesets/release-tags.json
+# Pushing a v* tag yourself does nothing here: this workflow refuses an existing tag, so a hand-made tag
+# never gets a Release, and app CI refuses a pin without one. The tag ruleset in
+# .github/rulesets/release-tags.json (applied as repo ruleset 29518240) stops anyone moving or deleting a
+# v* tag. It can't restrict creation: on a personal-account repo GitHub Actions can't be a bypass actor.
+# After the move to an org (design §13), add a "creation" rule with the Actions app as the only bypass.
 #
 # Spends tokens: one reviewer call per review bug and control. Needs the repo secret
 # CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token`). Never commit it. The refreshed reviewer

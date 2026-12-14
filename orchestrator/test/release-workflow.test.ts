@@ -225,22 +225,24 @@ describe("#118 release.yml: only an evaluated commit ever gets a v* tag", () => 
     expect(preflight().env?.SHA).toBe("${{ github.sha }}");
   });
 
-  it("C/J: a committed tag ruleset lets only GitHub Actions create, move or delete v* tags", () => {
+  // No "creation" rule: on a personal-account repo GitHub Actions can't be a bypass actor (422), and with
+  // no bypass the workflow couldn't create tags. A hand-pushed tag is refused by preflight and app CI.
+  it("C: a committed tag ruleset stops anyone moving or deleting v* tags, with no bypass", () => {
     const rs = JSON.parse(read(".github/rulesets/release-tags.json")) as {
       target: string;
       enforcement: string;
       conditions: { ref_name: { include: string[] } };
       rules: { type: string }[];
-      bypass_actors: { actor_type: string; actor_id: number }[];
+      bypass_actors: unknown[];
     };
     expect(rs.target).toBe("tag");
     expect(rs.enforcement).toBe("active");
     expect(rs.conditions.ref_name.include).toEqual(["refs/tags/v*"]);
-    expect(rs.rules.map((r) => r.type).sort()).toEqual(["creation", "deletion", "non_fast_forward", "update"]);
-    expect(rs.bypass_actors).toEqual([{ actor_type: "Integration", actor_id: 15368, bypass_mode: "always" }]);
+    expect(rs.rules.map((r) => r.type).sort()).toEqual(["deletion", "non_fast_forward", "update"]);
+    expect(rs.bypass_actors).toEqual([]);
   });
 
-  it("J: no other workflow in this repo can write contents (so can't create tags past the ruleset)", () => {
+  it("J: no other workflow in this repo can write contents (so none can make a bot-authored Release)", () => {
     const dir = join(REPO, ".github/workflows");
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".yml") && n !== "release.yml")) {
       expect(read(`.github/workflows/${f}`), f).not.toMatch(/contents:\s*write/);

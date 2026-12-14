@@ -6,12 +6,26 @@ import { ibanValid, luhnValid, nhsValid, scanText } from "../src/detectors.js";
 
 const samples = JSON.parse(
   readFileSync(new URL("./fixtures/synthetic/samples.json", import.meta.url), "utf8"),
-) as { positive: Record<string, string>; negative: Record<string, string> };
+) as {
+  positive: Record<string, string>;
+  negative: Record<string, string>;
+  caseVariants: Record<string, string[]>;
+};
 
 describe("detectors flag planted synthetic samples", () => {
   for (const [type, text] of Object.entries(samples.positive)) {
     it(`detects ${type}`, () => {
       expect(scanText(text).map((f) => f.type)).toContain(type);
+    });
+  }
+});
+
+describe("case does not matter (#97): lower and mixed case values are flagged", () => {
+  for (const [type, texts] of Object.entries(samples.caseVariants)) {
+    texts.forEach((text, i) => {
+      it(`detects ${type}, case variant ${i + 1}`, () => {
+        expect(scanText(text).map((f) => f.type)).toContain(type);
+      });
     });
   }
 });

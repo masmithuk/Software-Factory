@@ -185,7 +185,8 @@ describe("runChecks", () => {
     const calls: string[] = [];
     const exec: Exec = async (c) => (calls.push(c), ran("", 0));
     const r = await runChecks({ work_item: ID, revision: REV, cwd: ROOT, config: cfg, exec, only: ["types", "sast"] });
-    expect(calls).toEqual(["types", "secret-scan"]);
+    // The secret scan also gets the factory's own gitleaks config (#112).
+    expect(calls.map((c) => c.split(" ")[0])).toEqual(["types", "secret-scan"]);
     expect(r.checks.find((c) => c.kind === "sast")).toMatchObject({ status: "skipped", summary: "disabled in config" });
     expect(r.checks.find((c) => c.kind === "lint")).toMatchObject({ status: "skipped", summary: "not selected" });
   });
@@ -276,7 +277,8 @@ describe("synthetic project, real commands", () => {
     run["unit-tests"].command = replay("vitest.pass.json", 0);
     run.build.command = "node -e \"process.exit(0)\"";
     run.sast.command = "definitely-not-a-real-tool-8 --json";
-    run["secret-scan"].command = replay("gitleaks.fail.json", 1);
+    // `--`: the runner appends gitleaks flags (#112), which node must pass through, not read.
+    run["secret-scan"].command = `${replay("gitleaks.fail.json", 1)} --`;
     run["dependency-audit"].command = "node -e \"setTimeout(() => {}, 60000)\"";
     const r = await runChecks({
       work_item: ID, revision: REV, cwd: root,

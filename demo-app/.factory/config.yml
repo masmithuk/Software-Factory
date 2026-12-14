@@ -16,7 +16,8 @@ checks:
     unit-tests:       { enabled: true,  format: vitest,    command: "rm -f .vitest/report.json; npx --no-install vitest run --reporter=json --outputFile=.vitest/report.json >/dev/null; s=$?; cat .vitest/report.json; exit $s" }
     build:            { enabled: true,  format: exit-code, command: "npm run build" }
     sast:             { enabled: true,  format: semgrep,   command: "semgrep scan --config p/default --json --metrics=off --quiet" }
-    # Reads demo-app/.gitleaks.toml, which skips .next/ (the build writes preview keys there first).
+    # Always runs with the factory's own gitleaks config, never a .gitleaks.toml here (ADR 0015). CI scans a
+    # fresh checkout, before any build; locally, delete .next/ first (the build writes preview keys there).
     secret-scan:      { enabled: true,  format: gitleaks,  command: "gitleaks dir . --redact --no-banner --report-format json --report-path - --exit-code 1" }
     dependency-audit: { enabled: true,  format: npm-audit, command: "npm audit --json --audit-level=high" }
     # Needs a running UI and a .pa11yci file; a later ticket turns it on.

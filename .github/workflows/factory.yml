@@ -1,11 +1,17 @@
 # Software Factory — Lite CI (#20, design §3, §5, §11).
 #
-#   checks  Every PR. Deterministic checks (lint, types, tests, build, SAST, secret scan, audit, a11y)
-#           set by .factory/config.yml in APP_DIR on the PR's base branch, never the PR's own copy.
-#           Free: no model calls.
-#   review  Only when someone adds the `factory:review` label. One reviewer agent reviews the PR diff
-#           against the tier checklist, posts its findings as a PR comment, then the label is removed,
-#           so each label = one review (tokens are spent only on request). Re-add it to review again.
+# Every PR (free: no model calls). The PR under test is data, never part of the gate (ADR 0015):
+#   gate-inputs           Reads .factory/config.yml from the PR's base branch, never the PR's own copy.
+#   trusted-scans         Secret scan, SAST and dependency audit. Only reads the PR's files; never runs its code.
+#   app-checks            Lint, types, tests, build and a11y. Runs the PR's code (npm ci, tests), so nothing it
+#                         reports is trusted for anything else.
+#   deterministic-checks  The verdict. Runs no PR code: takes the scans only from trusted-scans (checked against
+#                         that job's own output) and the rest from app-checks, then applies the base config.
+#
+# Only when someone adds the `factory:review` label:
+#   review  One reviewer agent reviews the PR diff against the tier checklist (tier and cost cap from the base
+#           branch's config), posts its findings as a PR comment, then the label is removed, so each label =
+#           one review (tokens are spent only on request). Re-add it to review again.
 #
 # Setup:
 #   1. Copy this file to .github/workflows/factory.yml and set the `# per-repo` lines below.
@@ -13,7 +19,8 @@
 #      one, never a branch. It must match the plugin `ref` in .claude/settings.json (#82, #118). A tag with no
 #      Release didn't pass the live eval; the "Check the factory pin is a release" step fails on it.
 #   2. Create the `factory:review` label.
-#   3. Add the repo secret CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token` with your Pro/Max account).
+#   3. Make `deterministic-checks` a required status check on the default branch.
+#   4. Add the repo secret CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token` with your Pro/Max account).
 #      Never commit it. Fork PRs never get secrets, so their reviews are skipped.
 #
 # Lines ending `# per-repo` are the only ones that differ between repos (a test in the factory repo checks).
@@ -51,38 +58,29 @@ env:
   CLAUDE_CODE_VERSION: 2.1.346
 
 jobs:
-  checks:
-    name: deterministic-checks
+  # Reads the base branch's config and passes it on as job outputs. Only this job can set them, so PR code
+  # running in another job can't swap the config the gate uses (ADR 0015).
+  gate-inputs:
+    name: gate-inputs
     # Adding any other label doesn't re-run checks.
     if: github.event.action != 'labeled' || github.event.label.name == 'factory:review'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      pull-requests: read # the PR's changed-file list, for the never-paths check
+    timeout-minutes: 5
+    outputs:
+      app-config: ${{ steps.config.outputs.app-config }}
+      repo-config: ${{ steps.config.outputs.repo-config }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-
-      # The PR under test must not decide its own checks (#66): settings come from the base branch.
-      - name: Get the base branch's factory config
+      # Only the app's plugin pin, read as data by the pin check below; no PR code runs in this job.
+      - name: Get the app's plugin pin
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .factory-base
-          sparse-checkout: ${{ env.APP_DIR }}/.factory/config.yml
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: |
+            /.claude/settings.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Keep the base config outside the app
-        run: |
-          src=".factory-base/${APP_DIR}/.factory/config.yml"
-          # No config on the base branch: an empty file gives the defaults.
-          if [ -f "$src" ]; then cp "$src" "$RUNNER_TEMP/base-config.yml"; else : > "$RUNNER_TEMP/base-config.yml"; fi
-          rm -rf .factory-base
-
+      # Every job that runs factory code needs this one, so none runs an unreleased pin.
       # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
       # workflow made, with the live-eval report attached, or the commit SHA of one. A tag alone proves
       # nothing. The plugin pin in .claude/settings.json must be the same ref, or agents run unchecked code.
@@ -120,6 +118,69 @@ jobs:
           fi
           echo "Factory pin $FACTORY_REF is release $pinned."
 
+      # Sparse patterns use gitignore syntax: `./x` or `x//y` match nothing (#117), so build a clean path.
+      - name: Work out the config paths
+        id: paths
+        run: |
+          case "$APP_DIR" in /*) echo "::error::APP_DIR must be relative to the repo root, not $APP_DIR"; exit 1 ;; esac
+          IFS=/ read -ra parts <<< "$APP_DIR"
+          prefix=""
+          for part in "${parts[@]}"; do
+            case "$part" in
+              "" | .) ;;
+              ..) echo "::error::APP_DIR must stay inside the repo, not $APP_DIR"; exit 1 ;;
+              *) prefix="$prefix$part/" ;;
+            esac
+          done
+          echo "app-config=${prefix}.factory/config.yml" >> "$GITHUB_OUTPUT"
+
+      # The PR under test must not decide its own checks or tier (#66, #114).
+      - name: Get the base branch's factory config
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .factory-base
+          sparse-checkout: |
+            /${{ steps.paths.outputs.app-config }}
+            /.factory/config.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Read the base branch's factory config
+        id: config
+        env:
+          APP_CONFIG: ${{ steps.paths.outputs.app-config }}
+        run: |
+          # Base64 of the base branch's file. Empty when the base has none, which gives the defaults.
+          # A file the base has but the checkout didn't produce fails here, never silently (#117).
+          read_config() {
+            if git -C .factory-base ls-tree --name-only HEAD -- "$1" | grep -qxF "$1"; then
+              if [ ! -f ".factory-base/$1" ]; then
+                echo "::error::The base branch has $1 but the checkout didn't produce it." >&2
+                return 1
+              fi
+              base64 -w0 < ".factory-base/$1"
+            fi
+          }
+          app=$(read_config "$APP_CONFIG")
+          repo=$(read_config ".factory/config.yml")
+          echo "app-config=$app" >> "$GITHUB_OUTPUT"
+          echo "repo-config=$repo" >> "$GITHUB_OUTPUT"
+
+  # Never runs the PR's code: no install, no tests, no build. Only factory code and verified scanners.
+  scan:
+    name: trusted-scans
+    needs: gate-inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      results-sha256: ${{ steps.results.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
       # The gate (checks stage, risk tiering, review prompt and parser) always comes from a separate
       # checkout, never from the PR under review (#72). App repos use the pinned FACTORY_REF; the
       # factory's own repo uses the PR's base commit, so a PR can't change the gate it must pass.
@@ -131,10 +192,81 @@ jobs:
           path: .factory-tool
           persist-credentials: false
 
-      - name: Locate the factory
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: .factory-tool/package-lock.json
+
+      - name: Build the orchestrator
+        working-directory: .factory-tool
+        run: npm ci && npm run build -w orchestrator
+
+      - name: Write the base config
+        env:
+          APP_CONFIG: ${{ needs.gate-inputs.outputs.app-config }}
+          REPO_CONFIG: ${{ needs.gate-inputs.outputs.repo-config }}
         run: |
-          # Always the separate checkout above, also in the factory's own repo (#72).
-          echo "FACTORY_DIR=$GITHUB_WORKSPACE/.factory-tool" >> "$GITHUB_ENV"
+          printf '%s' "$APP_CONFIG" | base64 -d > "$RUNNER_TEMP/base-config.yml"
+          printf '%s' "$REPO_CONFIG" | base64 -d > "$RUNNER_TEMP/repo-config.yml"
+
+      - name: Install scanners
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          # The scanners are the secret-scan and SAST checks, so verify them before use (#87).
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          sudo install "$RUNNER_TEMP/gitleaks" /usr/local/bin/gitleaks
+          python3 -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/pip" install --quiet --require-hashes --no-deps --only-binary :all: \
+            -r "$GITHUB_WORKSPACE/.factory-tool/scripts/semgrep-requirements.txt"
+          sudo ln -sf "$RUNNER_TEMP/semgrep/bin/semgrep" /usr/local/bin/semgrep
+
+      - name: Run the trusted checks
+        id: results
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bin="$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          # The verdict job judges these results; here only record them and their hash.
+          node "$bin/checks.js" --part trusted --work-item "$item" --revision "$HEAD_SHA" \
+            --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/trusted.json" || true
+          cat "$RUNNER_TEMP/trusted.json"
+          echo "sha256=$(sha256sum < "$RUNNER_TEMP/trusted.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trusted-check-results
+          path: ${{ runner.temp }}/trusted.json
+          if-no-files-found: error
+
+  # Runs the PR's own code (npm ci and its lifecycle scripts, tests, build). Nothing this job reports is
+  # trusted for anything but its own kinds of check, and it holds no secrets (ADR 0015).
+  app-checks:
+    name: app-checks
+    needs: gate-inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Get the factory
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FACTORY_REPO }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}
+          path: .factory-tool
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -145,8 +277,77 @@ jobs:
             .factory-tool/package-lock.json
 
       - name: Build the orchestrator
-        working-directory: ${{ env.FACTORY_DIR }}
+        working-directory: .factory-tool
         run: npm ci && npm run build -w orchestrator
+
+      - name: Write the base config
+        env:
+          APP_CONFIG: ${{ needs.gate-inputs.outputs.app-config }}
+          REPO_CONFIG: ${{ needs.gate-inputs.outputs.repo-config }}
+        run: |
+          printf '%s' "$APP_CONFIG" | base64 -d > "$RUNNER_TEMP/base-config.yml"
+          printf '%s' "$REPO_CONFIG" | base64 -d > "$RUNNER_TEMP/repo-config.yml"
+
+      - name: Install app dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm ci
+
+      - name: Run the app's checks
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bin="$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          node "$bin/checks.js" --part untrusted --work-item "$item" --revision "$HEAD_SHA" \
+            --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/untrusted.json" || true
+          cat "$RUNNER_TEMP/untrusted.json"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: untrusted-check-results
+          path: ${{ runner.temp }}/untrusted.json
+          if-no-files-found: ignore
+
+  # The required status check. Runs no PR code and always runs (a skipped required check would count
+  # as passed), so missing or unverified inputs fail here.
+  checks:
+    name: deterministic-checks
+    needs: [gate-inputs, scan, app-checks]
+    if: >-
+      !cancelled() &&
+      (github.event.action != 'labeled' || github.event.label.name == 'factory:review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # the PR's changed-file list, for the never-paths check
+    steps:
+      - name: Get the factory
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FACTORY_REPO }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}
+          path: .factory-tool
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: .factory-tool/package-lock.json
+
+      - name: Build the orchestrator
+        working-directory: .factory-tool
+        run: npm ci && npm run build -w orchestrator
+
+      - name: Locate the factory
+        run: |
+          # Always the separate checkout above, also in the factory's own repo (#72).
+          echo "FACTORY_DIR=$GITHUB_WORKSPACE/.factory-tool" >> "$GITHUB_ENV"
 
       # Data clearance and runtime files (#115, ADR 0014). Judged by the gate from the base branch,
       # out of any agent's reach: a clearance change must be its own PR; the guard log and work-item
@@ -172,34 +373,49 @@ jobs:
           jq -r '.violations[] | "::error::" + .' "$RUNNER_TEMP/never-paths.json" || true
           exit $code
 
-      - name: Install app dependencies
-        working-directory: ${{ env.APP_DIR }}
-        run: npm ci
-
-      - name: Install scanners
+      - name: Write the base config
+        env:
+          APP_CONFIG: ${{ needs.gate-inputs.outputs.app-config }}
+          REPO_CONFIG: ${{ needs.gate-inputs.outputs.repo-config }}
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          # The scanners are the secret-scan and SAST checks, so verify them before use (#87).
-          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
-          sudo install "$RUNNER_TEMP/gitleaks" /usr/local/bin/gitleaks
-          python3 -m venv "$RUNNER_TEMP/semgrep"
-          "$RUNNER_TEMP/semgrep/bin/pip" install --quiet --require-hashes --no-deps --only-binary :all: \
-            -r "$FACTORY_DIR/scripts/semgrep-requirements.txt"
-          sudo ln -sf "$RUNNER_TEMP/semgrep/bin/semgrep" /usr/local/bin/semgrep
+          printf '%s' "$APP_CONFIG" | base64 -d > "$RUNNER_TEMP/base-config.yml"
+          printf '%s' "$REPO_CONFIG" | base64 -d > "$RUNNER_TEMP/repo-config.yml"
 
-      - name: Run checks
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: trusted-check-results
+          path: ${{ runner.temp }}/trusted
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: untrusted-check-results
+          path: ${{ runner.temp }}/untrusted
+
+      - name: Decide the checks verdict
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUTS_RESULT: ${{ needs.gate-inputs.result }}
+          SCAN_RESULT: ${{ needs.scan.result }}
+          TRUSTED_SHA256: ${{ needs.scan.outputs.results-sha256 }}
         run: |
-          bin="$FACTORY_DIR/orchestrator/dist/src/bin"
+          bin="$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin"
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          trusted="$RUNNER_TEMP/trusted/trusted.json"
+          # Any job in this run can upload an artifact, but only trusted-scans can set its own outputs: use the
+          # scan results only if that job succeeded and they are the bytes it hashed (ADR 0015).
+          if [ "$INPUTS_RESULT" != success ] || [ "$SCAN_RESULT" != success ] || [ -z "$TRUSTED_SHA256" ] ||
+            ! echo "$TRUSTED_SHA256  $trusted" | sha256sum -c --status - 2> /dev/null; then
+            echo "::error::No verified results from trusted-scans (gate-inputs: $INPUTS_RESULT, trusted-scans: $SCAN_RESULT)."
+            trusted=/dev/null
+          fi
           set +e
-          node "$bin/checks.js" --work-item "$item" --revision "$HEAD_SHA" --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/checks.json"
+          node "$bin/checks.js" --merge-trusted "$trusted" --merge-untrusted "$RUNNER_TEMP/untrusted/untrusted.json" \
+            --work-item "$item" --revision "$HEAD_SHA" --config "$RUNNER_TEMP/base-config.yml" > "$RUNNER_TEMP/checks.json"
           code=$?
           set -e
           {
@@ -221,7 +437,7 @@ jobs:
 
   review:
     name: agent-review
-    needs: checks
+    needs: [gate-inputs, checks]
     # Only on the label, and only for branches in this repo (fork PRs get no secrets).
     if: >-
       github.event.action == 'labeled' &&
@@ -302,6 +518,15 @@ jobs:
         working-directory: ${{ env.FACTORY_DIR }}
         run: npm ci && npm run build -w orchestrator
 
+      # Tier rules, escalation and the cost cap come from the base branch, never the PR (#114, ADR 0015).
+      - name: Write the base config
+        env:
+          APP_CONFIG: ${{ needs.gate-inputs.outputs.app-config }}
+          REPO_CONFIG: ${{ needs.gate-inputs.outputs.repo-config }}
+        run: |
+          printf '%s' "$APP_CONFIG" | base64 -d > "$RUNNER_TEMP/base-config.yml"
+          printf '%s' "$REPO_CONFIG" | base64 -d > "$RUNNER_TEMP/repo-config.yml"
+
       - name: Build the reviewer prompt
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -311,7 +536,7 @@ jobs:
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" prompt \
             --base "origin/$BASE_REF" --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md" \
-            --out "$REVIEW_DIR" "$GITHUB_WORKSPACE" | tee "$REVIEW_DIR.risk.json"
+            --out "$REVIEW_DIR" --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE" | tee "$REVIEW_DIR.risk.json"
           bytes=$(wc -c < "$REVIEW_DIR/prompt.md")
           if [ "$bytes" -gt "$MAX_PROMPT_BYTES" ]; then
             printf '## Factory review: not run\n\nThe diff is too large to review (%s bytes > %s). Split the PR.\n' \
@@ -329,7 +554,7 @@ jobs:
           bin="$FACTORY_DIR/orchestrator/dist/src/bin"
           item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
           set +e
-          node "$bin/usage.js" check --task "$item" "$GITHUB_WORKSPACE" > "$REVIEW_DIR/cap.json"
+          node "$bin/usage.js" check --task "$item" --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE" > "$REVIEW_DIR/cap.json"
           code=$?
           set -e
           cat "$REVIEW_DIR/cap.json"
@@ -380,7 +605,7 @@ jobs:
           node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" record \
             --brief "$REVIEW_DIR/brief.json" --findings "$REVIEW_DIR/findings.json" \
             --store "$STATE_STORE" --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" \
-            "$GITHUB_WORKSPACE" > "$REVIEW_DIR/record.json"
+            --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE" > "$REVIEW_DIR/record.json"
           code=$?
           set -e
           cat "$REVIEW_DIR/record.json"

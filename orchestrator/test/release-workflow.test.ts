@@ -264,7 +264,8 @@ function writePlugin(dir: string, version: string, coreVersion = version) {
 // ---------------------------------------------------------------------------------------------
 const PIN_STEP = "Check the factory pin is a release";
 const CONSUMERS: [string, string][] = [
-  ["templates/.github/workflows/factory.yml", "checks"],
+  // gate-inputs: every job that runs factory code needs it, so none runs an unreleased pin (ADR 0015).
+  ["templates/.github/workflows/factory.yml", "gate-inputs"],
   ["templates/.github/workflows/factory.yml", "review"],
   ["templates/.github/workflows/factory-resolve.yml", "resolve"],
 ];
@@ -275,7 +276,19 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
       const steps = load(rel).jobs[job]!.steps;
       const at = steps.findIndex((s) => s.name === PIN_STEP);
       expect(at, "pin check present").toBeGreaterThanOrEqual(0);
-      expect(at).toBeLessThan(steps.findIndex((s) => s.name === "Get the factory"));
+      const getFactory = steps.findIndex((s) => s.name === "Get the factory");
+      if (getFactory >= 0) expect(at).toBeLessThan(getFactory);
+      else {
+        // A job that never gets the factory checks the pin for the jobs that do: each must need it.
+        const jobs = load(rel).jobs as Record<string, { needs?: string | string[]; steps: { name?: string }[] }>;
+        const needs = (j: string): string[] => [jobs[j]?.needs ?? []].flat();
+        const reaches = (j: string): boolean => needs(j).includes(job) || needs(j).some(reaches);
+        for (const [name, other] of Object.entries(jobs)) {
+          if (other.steps.some((s) => s.name === "Get the factory") && name !== job && !other.steps.some((s) => s.name === PIN_STEP)) {
+            expect(reaches(name), `${name} needs ${job}`).toBe(true);
+          }
+        }
+      }
       expect(steps[at]!.if).toBe("env.FACTORY_REPO != github.repository");
       expect(steps[at]!.env?.GH_TOKEN).toBe("${{ github.token }}");
       // Runs after the app checkout, so it can read the plugin pin.
@@ -284,13 +297,13 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
   }
 
   it("every consumer job runs the same pin-check script, in the template and the live copies", () => {
-    const script = step(load(CONSUMERS[0]![0]), "checks", PIN_STEP).run;
-    for (const [rel, job] of [...CONSUMERS, [".github/workflows/factory.yml", "checks"], [".github/workflows/factory.yml", "review"], [".github/workflows/factory-resolve.yml", "resolve"]] as [string, string][]) {
+    const script = step(load(CONSUMERS[0]![0]), "gate-inputs", PIN_STEP).run;
+    for (const [rel, job] of [...CONSUMERS, [".github/workflows/factory.yml", "gate-inputs"], [".github/workflows/factory.yml", "review"], [".github/workflows/factory-resolve.yml", "resolve"]] as [string, string][]) {
       expect(step(load(rel), job, PIN_STEP).run, `${rel} ${job}`).toBe(script);
     }
   });
 
-  const pinCheck = () => step(load(CONSUMERS[0]![0]), "checks", PIN_STEP).run!;
+  const pinCheck = () => step(load(CONSUMERS[0]![0]), "gate-inputs", PIN_STEP).run!;
   const env = (FACTORY_REF: string) => ({ GH_TOKEN: "t", FACTORY_REPO: "masmithuk/software-factory", FACTORY_REF });
   const tagged = (tag: string, sha: string, rel: Record<string, unknown> = {}) => ({
     [`releases/tags/${tag}`]: release(tag, rel),

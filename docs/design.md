@@ -81,7 +81,7 @@ Transitions are only made by the orchestrator. Only a human leaves `blocked`, th
 1. **Intake check.** Ticket must have acceptance criteria. If not, it is returned, not built.
 2. **Plan.** Planning skill produces a short plan. High-risk plans need human approval before build.
 3. **Build.** Implementation on a branch, test-first where practical.
-4. **Deterministic checks** (free, always first): lint, types, unit tests, build, SAST, secret scan, dependency audit, a11y (axe/Pa11y) for UI.
+4. **Deterministic checks** (free, always first): lint, types, unit tests, build, SAST, secret scan, dependency audit, a11y (axe/Pa11y) for UI. In CI the PR is only the thing under test: config and gate come from the base branch or factory, the scans run in a job that never runs PR code, and the verdict job runs none (ADR 0015).
 5. **Risk tier** computed (see §6).
 6. **Review.**
    - Lite: one reviewer subagent with a tier-appropriate checklist. If the change is (or is found to be) high risk, the reviewer checks it first, then it is escalated to the human owner.
@@ -292,6 +292,7 @@ App repos only hold repo-specific config: CLAUDE.md, `.claude/settings.json` (pi
 - A `v*` tag exists only for a commit that passed the live eval: the release workflow creates the tag and the Release together, and a tag ruleset stops anyone moving or deleting `v*` tags. App CI refuses a pin with no Release made by that workflow (#118). Once the repo is in an org, the ruleset also restricts tag creation to GitHub Actions.
 - A change to skills, rules or hooks must pass the evals against the demo app before release.
 - Agents may draft factory changes; a human approves every rule, hook or skill change.
+- The gate a change has to pass is never supplied by that change (ADR 0015).
 - Moves to the company GitHub org before any client repo uses it.
 
 ## 14. v1 definition of done

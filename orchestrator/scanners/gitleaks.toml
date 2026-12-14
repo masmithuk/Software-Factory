@@ -1,0 +1,6 @@
+# The factory's gitleaks config (#112, ADR 0015). The secret scan always runs with this file
+# (`--config`), never with a .gitleaks.toml from the tree it scans, so a change can't decide
+# what its own secret scan finds. Default rules only, and nothing allowlisted: in CI the scan
+# runs on a fresh checkout of the PR, before any install or build.
+[extend]
+useDefault = true

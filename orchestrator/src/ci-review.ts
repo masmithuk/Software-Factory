@@ -5,7 +5,7 @@
 import type { FactoryConfig } from "./config.js";
 import type { ReviewerFindings, RiskResult, RiskTier, Severity, WorkItemId } from "./contracts.js";
 import { buildReviewBrief, CHECKLISTS, parseReviewerOutput, renderReviewPrompt, type ReviewBrief } from "./review.js";
-import { computeRisk, type ChangedFile } from "./risk.js";
+import { computeRisk, SCAN_SUPPRESSION, type ChangedFile, type ScanSuppression } from "./risk.js";
 import { transition, type BlockReason, type WorkState } from "./state.js";
 import type { StateStore } from "./store.js";
 
@@ -25,6 +25,23 @@ export function parseNumstat(text: string): ChangedFile[] {
     files.push({ path: renamedTo(m[3]!), changed_lines: lines });
   }
   return files;
+}
+
+/** Scanner suppression comments on lines a unified diff adds, by file (ADR 0015). */
+export function addedScanSuppressions(diff: string): ScanSuppression[] {
+  const found: ScanSuppression[] = [];
+  let file: string | undefined;
+  for (const line of diff.split("\n")) {
+    const header = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
+    if (header) {
+      file = header[1] === "/dev/null" ? undefined : header[1];
+      continue;
+    }
+    if (!file || !line.startsWith("+")) continue;
+    const m = SCAN_SUPPRESSION.exec(line);
+    if (m) found.push({ path: file, marker: m[1]! });
+  }
+  return found;
 }
 
 /** `a/{x => y}/b` → `a/y/b`; `x => y` → `y`. */
@@ -89,11 +106,13 @@ export interface PreparedReview {
 
 /** Computes the tier deterministically (§6), then builds the reviewer prompt with that tier's checklist. */
 export function prepareCiReview(input: PrepareInput): PreparedReview {
+  const suppressions = addedScanSuppressions(input.diff);
   const risk = computeRisk(
     {
       work_item: input.work_item,
       files: parseNumstat(input.numstat),
       ...(input.added_dependencies?.length ? { added_dependencies: input.added_dependencies } : {}),
+      ...(suppressions.length ? { scan_suppressions: suppressions } : {}),
     },
     input.config,
   );

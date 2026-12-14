@@ -351,19 +351,21 @@ export function parseConfig(text: string, file = CONFIG_PATH): FactoryConfig {
 
 /** Loads `<repoRoot>/.factory/config.yml`. A missing file gives the defaults. */
 export async function loadConfig(repoRoot: string): Promise<FactoryConfig> {
-  return loadConfigFile(join(repoRoot, CONFIG_PATH));
+  return loadConfigFile(join(repoRoot, CONFIG_PATH), { missing: "defaults" });
 }
 
 /**
- * Loads a config file by path. A missing file gives the defaults. CI passes the
- * base branch's copy, so a PR can't loosen the checks that judge it (#66).
+ * Loads a config file by path. CI passes the base branch's copy, so a PR can't loosen the checks
+ * that judge it (#66, ADR 0015); the workflow writes an empty file when the base has none, which gives
+ * the defaults. A file named explicitly that doesn't exist is an error (fails closed), unless
+ * `missing: "defaults"` (a repo's own optional config).
  */
-export async function loadConfigFile(file: string): Promise<FactoryConfig> {
+export async function loadConfigFile(file: string, opts: { missing?: "error" | "defaults" } = {}): Promise<FactoryConfig> {
   let text: string;
   try {
     text = await readFile(file, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return structuredClone(DEFAULT_CONFIG);
+    if ((err as NodeJS.ErrnoException).code === "ENOENT" && opts.missing === "defaults") return structuredClone(DEFAULT_CONFIG);
     throw err;
   }
   return parseConfig(text, file);

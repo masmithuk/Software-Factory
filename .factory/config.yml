@@ -15,6 +15,7 @@ risk:
       - "plugins/**/skills/**"
       - "orchestrator/src/state.ts"
       - "orchestrator/src/contracts.ts"
+      - "orchestrator/scanners/**"
       - ".github/**"
       - ".factory/**"
       - ".claude/**"

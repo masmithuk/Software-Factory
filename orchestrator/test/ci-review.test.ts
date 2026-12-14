@@ -242,7 +242,7 @@ describe("factory workflow", () => {
 
   it("gates the agent review on the label and never inlines the PR body into a script", () => {
     expect(template).toMatch(/github\.event\.label\.name == 'factory:review'/);
-    expect(template).toContain("needs: checks");
+    expect(template).toContain("needs: [gate-inputs, checks]");
     for (const line of template.split("\n")) {
       if (line.includes("github.event.pull_request.body")) expect(line).toMatch(/^\s+PR_BODY: \$\{\{/);
     }

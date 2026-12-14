@@ -56,6 +56,14 @@ export interface FactoryConfig {
   };
   /** Deterministic checks run before any LLM (design §5 step 4, #8). */
   checks: ChecksConfig;
+  data_guard: {
+    /**
+     * Domain for synthetic fixture emails that must look real (design §8, #105): a subdomain the
+     * org owns, with a null MX record, so the address can never reach a stranger. The guard does
+     * not exempt it. null means unset: fixture emails may then only use reserved domains.
+     */
+    synthetic_email_domain: string | null;
+  };
 }
 
 export const DEFAULT_CONFIG: FactoryConfig = {
@@ -94,6 +102,7 @@ export const DEFAULT_CONFIG: FactoryConfig = {
     high_risk_review: "opus",
   },
   checks: DEFAULT_CHECKS,
+  data_guard: { synthetic_email_domain: null },
 };
 
 export interface ConfigIssue {
@@ -186,6 +195,19 @@ const command: Rule = (v, path, issues) => {
   issues.push({ path, message: `expected a non-empty shell command, got ${describeValue(v)}` });
 };
 
+/** Domains the data guard already treats as guaranteed synthetic (mirrors its RESERVED_EMAIL_DOMAIN). */
+export const RESERVED_EMAIL_DOMAIN = /(^|\.)(example\.(com|org|net)|example|test|invalid|localhost)$/i;
+
+const syntheticDomain: Rule = (v, path, issues) => {
+  if (v === null) return v;
+  if (typeof v === "string" && /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(v)) {
+    if (!RESERVED_EMAIL_DOMAIN.test(v)) return v;
+    issues.push({ path, message: `${describeValue(v)} is a reserved domain, which the guard already exempts; set a subdomain your org owns, or null` });
+    return;
+  }
+  issues.push({ path, message: `expected a lower-case domain your org owns (e.g. "fixtures.your-org.uk") or null; got ${describeValue(v)}` });
+};
+
 type Shape = { [key: string]: Rule | Shape };
 
 const CHECK_SHAPE: Shape = { enabled: bool, command, format: oneOf(CHECK_FORMATS) };
@@ -245,6 +267,7 @@ const SHAPE: Shape = {
       a11y: CHECK_SHAPE,
     },
   },
+  data_guard: { synthetic_email_domain: syntheticDomain },
 };
 
 /** Walks `input` against `shape`, filling gaps from `defaults` and collecting every issue. */

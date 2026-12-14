@@ -175,3 +175,28 @@ describe("loadConfig", () => {
     await expect(loadConfig(dir)).rejects.toThrow(join(dir, ".factory/config.yml"));
   });
 });
+
+describe("data_guard.synthetic_email_domain (#105)", () => {
+  it("is unset (null) by default, so a new org never inherits another org's domain", () => {
+    expect(DEFAULT_CONFIG.data_guard.synthetic_email_domain).toBeNull();
+  });
+
+  it("accepts a lower-case domain or null", () => {
+    expect(parseConfig("data_guard:\n  synthetic_email_domain: fixtures.your-org.uk").data_guard.synthetic_email_domain).toBe(
+      "fixtures.your-org.uk",
+    );
+    expect(parseConfig("data_guard:\n  synthetic_email_domain: null").data_guard.synthetic_email_domain).toBeNull();
+  });
+
+  it.each(["example.com", "fixtures.test", "mail.invalid"])("rejects reserved domain %s (already exempt)", (d) => {
+    const r = validateConfig({ data_guard: { synthetic_email_domain: d } });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.issues[0]?.message).toMatch(/reserved domain/);
+  });
+
+  it.each([["Fixtures.Org.uk"], ["@fixtures.org.uk"], ["localhost"], [""], [42]])("rejects %j", (d) => {
+    const r = validateConfig({ data_guard: { synthetic_email_domain: d } });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.issues[0]?.path).toBe("data_guard.synthetic_email_domain");
+  });
+});

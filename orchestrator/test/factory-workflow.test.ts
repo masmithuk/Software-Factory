@@ -91,7 +91,13 @@ describe("#72: the gate is never built from the PR under review", () => {
         continue;
       }
       const script = s.run ?? "";
-      if (/\b(npm|npx|node|yarn|pnpm|make|bash|sh)\b/.test(script.replace(/node "\$FACTORY_DIR\/[^"]+"/g, ""))) {
+      // `node` on a factory script is fine: "$FACTORY_DIR/…", or a variable set to a path inside it.
+      const factoryVars = [...script.matchAll(/^\s*(\w+)="\$FACTORY_DIR\/[^"]*"\s*$/gm)].map((m) => m[1]!);
+      const roots = ["FACTORY_DIR", ...factoryVars].join("|");
+      const rest = script
+        .replace(new RegExp(`node "\\$(?:${roots})/[^"]+"`, "g"), "")
+        .replace(/^\s*\w+="\$FACTORY_DIR\/[^"]*"\s*$/gm, "");
+      if (/\b(npm|npx|node|yarn|pnpm|make|bash|sh)\b/.test(rest)) {
         expect(s["working-directory"], `${s.name} runs a tool; it must run in the factory checkout`).toBe("${{ env.FACTORY_DIR }}");
       }
     }

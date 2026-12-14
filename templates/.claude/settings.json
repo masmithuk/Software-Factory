@@ -1,11 +1,34 @@
 {
   "extraKnownMarketplaces": {
     "software-factory": {
-      "source": { "source": "github", "repo": "masmithuk/software-factory", "ref": "v0.1.0" },
+      "source": {
+        "source": "github",
+        "repo": "masmithuk/software-factory",
+        "ref": "v0.1.0"
+      },
       "autoUpdate": false
     }
   },
   "enabledPlugins": {
     "factory-core@software-factory": true
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "denyWrite": [
+        "./.git/refs/remotes",
+        "./.git/packed-refs",
+        "./.git/refs/replace",
+        "./.git/config",
+        "./.git/hooks",
+        "./.factory/data-clearance.yml",
+        "./.factory/data-guard.log",
+        "./.factory/state",
+        "./.claude/settings.json",
+        "./.claude/settings.local.json"
+      ]
+    }
   }
 }

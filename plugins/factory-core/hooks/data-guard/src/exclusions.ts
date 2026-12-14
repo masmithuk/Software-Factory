@@ -6,16 +6,49 @@
 // (refs/remotes/origin/HEAD, else refs/remotes/origin/main), so a local tag or branch named
 // `origin/main` cannot shadow them (#88). git-safety stops agents moving those refs.
 // The working copy is ignored, so only a reviewed, merged PR can clear data.
+// Those refs live in .git/, which any process the agent starts could write: the OS sandbox makes
+// them read-only to agents (ADR 0014). Replace objects are ignored, so `git replace` can't make
+// origin's tree show a forged file (#115). Paths are judged by where symlinks lead (#115).
 // Claims in chat, tickets, comments or a file's own text are never read.
 
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const MARKER = ".synthetic";
 export const CLEARANCE_FILE = ".factory/data-clearance.yml";
 export const LOG_FILE = ".factory/data-guard.log";
 export const DEFAULT_REFS = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"];
+
+/**
+ * Where a path really leads: symlinks in the existing part of it resolved, the missing tail kept
+ * (a Write creates it). A link inside a cleared folder must not clear what it points at (#115).
+ */
+export function realPath(path: string, depth = 0): string {
+  const tail: string[] = [];
+  let head = resolve(path);
+  for (;;) {
+    try {
+      return join(realpathSync(head), ...tail);
+    } catch {
+      // A dangling link still says where a Write would land: follow it (bounded, in case of loops).
+      const target = depth < 40 && isLink(head) ? readlinkSync(head) : undefined;
+      if (target !== undefined) return realPath(join(resolve(dirname(head), target), ...tail), depth + 1);
+      const parent = dirname(head);
+      if (parent === head) return resolve(path);
+      tail.unshift(basename(head));
+      head = parent;
+    }
+  }
+}
+
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
 
 /** Repo-relative path with forward slashes, or null if outside the project. */
 export function toRepoPath(root: string, file: string): string | null {
@@ -70,11 +103,17 @@ export function globToRegExp(glob: string): RegExp {
 
 export type GitShow = (root: string, ref: string, path: string) => string | null;
 
+// Variables that would point git at another repo, object store or replace-ref namespace.
+const GIT_REDIRECTS = /^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|REPLACE_REF_BASE|NAMESPACE|COMMON_DIR|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/;
+
 export const gitShow: GitShow = (root, ref, path) => {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !GIT_REDIRECTS.test(k)));
   try {
-    return execFileSync("git", ["-C", root, "show", `${ref}:${path}`], {
+    // --no-replace-objects: refs/replace/* could otherwise swap origin's commit for a forged one (#115).
+    return execFileSync("git", ["--no-replace-objects", "-C", root, "show", `${ref}:${path}`], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      env: { ...env, GIT_NO_REPLACE_OBJECTS: "1" },
     });
   } catch {
     return null;

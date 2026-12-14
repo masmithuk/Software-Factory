@@ -19,6 +19,13 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # The sandbox replay test (#115) runs the hooks inside the OS sandbox Claude Code uses.
+      # Ubuntu 24.04 restricts the unprivileged user namespaces bubblewrap needs.
+      - name: Install the OS sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test

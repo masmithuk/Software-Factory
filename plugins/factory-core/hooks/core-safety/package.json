@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.83",
     "@types/node": "^22.0.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

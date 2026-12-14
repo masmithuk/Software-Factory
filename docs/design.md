@@ -156,21 +156,23 @@ models:
 
 **Rule: never use live data. Warn and ignore any data that might be real unless explicitly cleared.**
 
-Layer 1 — hooks (deterministic, cannot be bypassed by agents):
+Layer 0 — OS sandbox ([ADR 0014](decisions/0014-sandbox-and-ci-enforce-never-paths.md)): agent Bash runs in Claude Code's sandbox (`sandbox` in `.claude/settings.json`: enabled, `failIfUnavailable`, no unsandboxed escape). The kernel makes the trust anchors read-only to Bash and everything it starts, whatever the command text: origin's refs, `packed-refs`, replace refs, `.git/config` and `.git/hooks`, the clearance file, the guard log, `.factory/state/` and the Claude settings files. A `SessionStart` hook creates `.git/packed-refs` so git works under it.
+
+Layer 1 — hooks (deterministic, a first line of defence). They match tool inputs and command text, so they can be bypassed: an interpreter one-liner, a script written to disk and run, or `sh -c "$(printf …)"` builds paths and commands at run time (#115). Layer 0 covers Bash; the hooks are the only control for the file tools (`Write`, `Edit`, …), which run outside the sandbox.
 - Scan files an agent reads or writes, shell commands, and tool outputs, for real-looking personal data (UK GDPR sense): NI numbers, email addresses, phone numbers, postcodes, vehicle registrations, card/bank numbers and IBANs, bulk lists of names, IP addresses, GPS coordinates, device/cookie/advertising IDs, NHS numbers, passport and driving licence numbers, dates of birth.
 - Photo, video, audio and other files that can't be scanned as text are treated as live.
 - Reads are blocked *before* content reaches the agent, whichever tool does them: `Read`, content-mode `Grep`, and files named in `Bash` commands (`cat`, `head`, `grep -r`, `rg`, `jq < file`, …; folders given to recursive searches are walked). A reading command whose paths can't be worked out (globs, `$VAR`, `$(…)`, `xargs`) is blocked as uncertain. Known gaps, caught only afterwards by the PostToolUse scan of the output: content reached without a path in the command (`git show REF:path`, a script that opens files itself, `find -exec`) and MCP tools.
 - Matches are case-insensitive for identifiers made of letters and digits (NI, postcode, vehicle reg, IBAN, driving licence). Output too large to scan in full is treated as live, like an oversized file. File paths are scanned too, and a path holding a match is logged and escalated redacted.
 - **When unsure whether data is test or real, treat it as real.** Uncertain matches are blocked like certain ones and logged as `uncertain`. Only values guaranteed not to be real are skipped (reserved email domains, Ofcom drama numbers, documentation IP ranges, published test card numbers).
 - On a match: block, warn, log to `.factory/data-guard.log` (finding type and line, never the value), escalate. If the guard itself fails, it blocks.
-- Agents may never write `.factory/data-clearance.yml`, the guard log or a `.synthetic` marker. A shell command that names the clearance file or the log is blocked whatever the verb (git plumbing can write them without a redirect). Globs, brace lists and folder operations (`rm .factory/data-guard.*`, `rm -rf .factory`) count if they could reach a protected file.
+- Agents may never write `.factory/data-clearance.yml`, the guard log or a `.synthetic` marker. A shell command that names the clearance file or the log is blocked whatever the verb (git plumbing can write them without a redirect). Globs, brace lists and folder operations (`rm .factory/data-guard.*`, `rm -rf .factory`) count if they could reach a protected file. Paths are judged by where their symlinks lead too, and recursive reads follow symlinks (#115).
 - Implementation: `plugins/factory-core/hooks/data-guard/`.
 - No production credentials or connection strings are ever available to factory agents.
 
 Layer 2 — clearance rule:
 - Test data must be synthetic (seeded generators) and live in marked fixture folders (e.g. `fixtures/synthetic/` containing a `.synthetic` marker). A marker only counts once it is on the default branch; one that exists only in the working copy is ignored.
 - Fixture emails use a reserved domain or `data_guard.synthetic_email_domain` from `.factory/config.yml`: a subdomain the org owns, with a null MX record (RFC 7505), never a domain someone else could register. The guard does not exempt it, so positive fixtures still trip it; a test fails on any other fixture email domain (#105).
-- Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR. The guard reads it from the default branch (`refs/remotes/origin/HEAD`, else `refs/remotes/origin/main`, fully qualified so a local tag or branch can't shadow them), never the working copy. git-safety blocks the commands that could move those refs locally or repoint origin (`update-ref`, `symbolic-ref` writes, `replace`, `remote add/set-url/set-head/...`, remote/url/include config, fetch/pull/push into explicit local refs), and protected-paths blocks direct writes under `.git/`. Format:
+- Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR. The guard reads it from the default branch (`refs/remotes/origin/HEAD`, else `refs/remotes/origin/main`, fully qualified so a local tag or branch can't shadow them), never the working copy, and ignores replace objects. Those refs live in `.git/`: the sandbox (layer 0) is what keeps agents from moving them. git-safety and protected-paths also block the commands and paths they can see (`update-ref`, `symbolic-ref` writes, `replace`, `remote add/set-url/set-head/...`, writes under `.git/`), but text matching alone can be got round. Format:
   ```yaml
   cleared:
     - path: "seed/**"          # glob, repo-relative
@@ -178,6 +180,8 @@ Layer 2 — clearance rule:
       approved_by: owner
   ```
 - A claim in chat, a ticket, a PR comment or a file's own text never clears data.
+
+Layer 3 — CI ([ADR 0014](decisions/0014-sandbox-and-ci-enforce-never-paths.md)): the factory workflow's `Never-paths` check runs from the base branch's gate on the PR's changed-file list. A change to the clearance file or a `.synthetic` marker must be the only change in its PR, and it is always tiered high (owner sign-off). Committing the guard log or `.factory/state/` always fails.
 
 Enterprise adds the organisation's data-classification rules on top: client-specific identifiers and special-category data (#26).
 
@@ -271,7 +275,7 @@ software-factory/
 │   ├── .factory/config.yml
 │   ├── .github/workflows/
 │   ├── .github/pull_request_template.md
-│   ├── .claude/settings.json  # pins the factory plugin release
+│   ├── .claude/settings.json  # pins the factory plugin release; sandbox settings (ADR 0014)
 │   └── CLAUDE.md
 ├── demo-app/                  # React/Next.js + GOV.UK Frontend, synthetic data, seeded bugs
 ├── evals/                     # expected outcomes for seeded bugs and data samples

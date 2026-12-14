@@ -186,6 +186,26 @@ jobs:
             echo "SKIP_MODEL=1" >> "$GITHUB_ENV"
           fi
 
+      # Pre-call cost cap (#71, design §11): counts every run in .factory/usage.jsonl, hook rows included.
+      # Fails closed: over the cap, or a log that can't be read, means no model call.
+      - name: Check the cost cap
+        if: env.SKIP_MODEL != '1'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          bin="$FACTORY_DIR/orchestrator/dist/src/bin"
+          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          set +e
+          node "$bin/usage.js" check --task "$item" "$GITHUB_WORKSPACE" > "$REVIEW_DIR/cap.json"
+          code=$?
+          set -e
+          cat "$REVIEW_DIR/cap.json"
+          if [ "$code" -ne 0 ]; then
+            printf '## Factory review: not run\n\nCost cap reached for %s, or the usage log could not be read (see the workflow log). A human needs to decide what happens next.\n' \
+              "$item" > "$REVIEW_DIR/summary.md"
+            exit 1
+          fi
+
       - name: Run the reviewer
         if: env.SKIP_MODEL != '1'
         env:

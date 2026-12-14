@@ -10,8 +10,16 @@
     "timestamp": { "type": "string", "format": "date-time" },
     "work_item": { "$ref": "common.schema.json#/definitions/workItemId" },
     "stage": { "enum": ["intake", "plan", "build", "checks", "risk", "review", "fix", "gate", "provenance", "digest", "other"] },
-    "task": { "type": "string", "minLength": 1 },
-    "model": { "$ref": "common.schema.json#/definitions/model" },
+    "task": {
+      "description": "Short id for the run (agent name, `session`, a stage). Ids only, never free text (#75).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+    },
+    "model": {
+      "description": "Model id as the provider reports it (alias, claude-*, provider-prefixed id), or `unknown` / `none`. Ids only, never free text (#75).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+    },
     "tokens": {
       "type": "object",
       "additionalProperties": false,
@@ -26,7 +34,13 @@
     "context_loaded": {
       "description": "Docs/sections loaded this run, so unused loads can be fingerprinted as waste.",
       "type": "array",
-      "items": { "type": "string", "minLength": 1 }
+      "maxItems": 100,
+      "items": {
+        "description": "Repo-relative path, optionally with a #section anchor. No spaces or free text (#75).",
+        "type": "string",
+        "maxLength": 200,
+        "pattern": "^[A-Za-z0-9_.-][A-Za-z0-9_./-]*(#[A-Za-z0-9_.-]+)?$"
+      }
     },
     "cost_usd": { "type": "number", "minimum": 0 },
     "outcome": {

@@ -3,6 +3,8 @@
 // fixture, not copied here.
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { buildFixBrief } from "../src/fix.js";
+import { REV, changeRisk, requiredChecks } from "./gate-helpers.js";
 import { DEFAULT_CONFIG, type FactoryConfig } from "../src/config.js";
 import type { CheckResults, Finding, ReviewerFindings } from "../src/contracts.js";
 import {
@@ -34,11 +36,8 @@ function run(events: WorkEvent[], config = cfg(), start: WorkState = "checks", e
   return events.reduce((item, e) => apply(item, e, config), { ...newWorkItem(ID), state: start, ...extra } as WorkItem);
 }
 
-const checks = (...statuses: ("pass" | "fail" | "error")[]): CheckResults => ({
-  work_item: ID,
-  revision: "abc1234",
-  checks: statuses.map((status, i) => ({ name: `check-${i}`, kind: "other", status })),
-});
+const checks = (...statuses: ("pass" | "fail" | "error")[]): CheckResults =>
+  requiredChecks(ID, statuses.map((status, i) => ({ name: `check-${i}`, kind: "other", status })));
 
 const blocking: Finding = {
   id: "F1",
@@ -69,8 +68,11 @@ const review = (findings: Finding[], extra: Partial<ReviewerFindings> = {}): Rev
 
 const fixDone = (round: number): WorkEvent => ({
   type: "fix_done",
-  result: { work_item: ID, model: "sonnet", round, outcomes: [{ finding_id: "F1", status: "fixed" }], changed_files: ["orchestrator/src/example.ts"] },
+  result: { work_item: ID, model: "sonnet", round, revision: REV, outcomes: [{ finding_id: "F1", status: "fixed" }], changed_files: ["orchestrator/src/example.ts"] },
+  brief: buildFixBrief({ work_item: ID, round, findings: [blocking] }, { fingerprints: [] }),
+  changed_files: ["orchestrator/src/example.ts"],
 });
+const RISK = changeRisk(ID, ["orchestrator/src/example.ts"]);
 
 /** Drive the real state machine to each default trigger (design §7). */
 interface Trigger { reason: BlockReason; make: (config?: FactoryConfig) => WorkItem }
@@ -93,9 +95,9 @@ const TRIGGERS = {
     make: (c?: FactoryConfig) =>
       run(
         [
-          { type: "review_done", findings: review([blocking]) }, fixDone(1),
+          { type: "review_done", risk: RISK, findings: review([blocking]) }, fixDone(1),
           { type: "checks_done", results: checks("pass") },
-          { type: "review_done", findings: review([blocking]) },
+          { type: "review_done", risk: RISK, findings: review([blocking]) },
         ],
         c,
         "review",
@@ -115,7 +117,7 @@ const TRIGGERS = {
   },
   "high-risk change after first review (Lite)": {
     reason: "high-risk",
-    make: (c?: FactoryConfig) => run([{ type: "review_done", findings: review([], { risk_tier: "high" }) }], c, "review"),
+    make: (c?: FactoryConfig) => run([{ type: "review_done", risk: RISK, findings: review([], { risk_tier: "high" }) }], c, "review"),
   },
 } satisfies Record<string, Trigger>;
 
@@ -301,5 +303,47 @@ describe("escalate and the GitHub tracker", () => {
     const r = await escalate(blocked(), tracker);
     expect(r).toEqual({ status: "failed", error: "GitHub issue create failed: HTTP 403" });
     expect(JSON.stringify(r)).not.toContain("test-token-not-real");
+  });
+});
+
+// #73: the data guard's detail used to be copied into the history note, so a
+// later escalation (after a human resumed the item) printed it in the issue.
+describe("data-guard detail never reaches a later escalation via history (#73)", () => {
+  // Synthetic sentinel standing in for a matched value. Not real data.
+  const SENTINEL = "SYNTHETIC-SENTINEL-73-ZZQX";
+  const human = { by: { kind: "human" as const, login: "synthetic-maintainer" }, via: "label" as const, reason: "cleared" };
+
+  it("plan_ready → data-guard trip → resume → escalate: the issue body has no guard detail", () => {
+    const item = run(
+      [
+        { type: "plan_ready" },
+        { type: "guard_tripped", guard: "data-guard", detail: SENTINEL },
+        { type: "resume", to: "building", fix_rounds: "keep", resolution: human },
+        { type: "escalate", detail: "help" },
+      ],
+      cfg(),
+      "planned",
+    );
+    expect(item.blocked?.reason).toBe("manual");
+    const body = buildEscalationIssue(item)?.body ?? "";
+    expect(body.length).toBeGreaterThan(0);
+    expect(body).not.toContain(SENTINEL);
+  });
+
+  it("the work item's history never stores the guard detail", () => {
+    const item = run([{ type: "guard_tripped", guard: "data-guard", detail: SENTINEL }], cfg(), "building");
+    expect(JSON.stringify(item.history)).not.toContain(SENTINEL);
+    expect(item.history.at(-1)?.note).toMatch(/^data-guard: /);
+  });
+
+  it("withholds old-format data-guard notes already saved in history", () => {
+    const base = run([{ type: "escalate", detail: "help" }], cfg(), "building");
+    const legacy = {
+      ...base,
+      history: [{ at: NOW.toISOString(), event: "guard_tripped", from: "building", to: "blocked", note: `data-guard: ${SENTINEL}` } as const, ...base.history],
+    };
+    const body = buildEscalationIssue(legacy)?.body ?? "";
+    expect(body).toContain("help");
+    expect(body).not.toContain(SENTINEL);
   });
 });

@@ -3,9 +3,11 @@
 // The cap is per work item: tokens across all of its runs count against
 // `caps.max_tokens_per_task`. Hitting the cap gives a `guard_tripped` cost-cap
 // event for the orchestrator, which blocks and escalates the item (§7).
+// `assertUnderCap` is the check before each call (#71); `recordUsage` also
+// reports the cap after a run it records itself.
 // This module never changes work-item state itself.
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { FactoryConfig } from "./config.js";
 import { validate, validateJsonl, type UsageEntry, type WorkItemId } from "./contracts.js";
 import type { WorkEvent } from "./state.js";
@@ -57,6 +59,39 @@ export function checkCap(id: WorkItemId, total: number, config: FactoryConfig): 
     guard: "cost-cap",
     detail: `${id} used ${total} tokens; cap is ${cap} (caps.max_tokens_per_task)`,
   };
+}
+
+export type CapCheck =
+  | { ok: true; total: number; cap: number }
+  | { ok: false; /** Unset when the log couldn't be read. */ total?: number; cap: number; event: WorkEvent };
+
+/**
+ * Pre-call cap check (#71, design §11): run before every agent dispatch.
+ * Reads `<repoRoot>/.factory/usage.jsonl`, including rows the usage-recorder hook
+ * appended directly, and returns the cost-cap event when the work item is at or
+ * over `caps.max_tokens_per_task`. Fails closed: if the log can't be read or a
+ * line breaks the contract, the call is refused with a cost-cap event too.
+ */
+export async function assertUnderCap(repoRoot: string, id: WorkItemId, config: FactoryConfig): Promise<CapCheck> {
+  const cap = config.caps.max_tokens_per_task;
+  let entries: UsageEntry[];
+  try {
+    entries = await readUsage(join(repoRoot, USAGE_LOG));
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    return {
+      ok: false,
+      cap,
+      event: {
+        type: "guard_tripped",
+        guard: "cost-cap",
+        detail: `could not read ${USAGE_LOG} to check ${id} against its cap, so the call was refused: ${why}`,
+      },
+    };
+  }
+  const total = workItemTokens(entries, id);
+  const event = checkCap(id, total, config);
+  return event ? { ok: false, total, cap, event } : { ok: true, total, cap };
 }
 
 export interface RecordResult {

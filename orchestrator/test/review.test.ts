@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { REV, changeRisk, requiredChecks } from "./gate-helpers.js";
 import { DEFAULT_CONFIG, type FactoryConfig } from "../src/config.js";
 import { computeRisk } from "../src/risk.js";
 import {
@@ -108,7 +109,7 @@ describe("saved Sonnet run on the demo PR", () => {
   });
 
   it("replays through the gate: a blocking finding starts a fix round", () => {
-    const item = apply({ ...newWorkItem(W), state: "review", risk_tier: "medium" }, { type: "review_done", findings: JSON.parse(SAVED) });
+    const item = apply({ ...newWorkItem(W), state: "review", risk_tier: "medium" }, { type: "review_done", findings: JSON.parse(SAVED), risk: changeRisk(W, [...brief.files], "medium") });
     expect(item.state).toBe("fixing");
     expect(item.fix_rounds).toBe(1);
   });
@@ -146,12 +147,12 @@ describe("reviewer tier is a raise-only suggestion (ADR 0005)", () => {
     expect(risk.tier).toBe("high");
 
     let item = apply({ ...newWorkItem(W), state: "planned" }, { type: "plan_ready", risk, human_approved: true });
-    item = apply(item, { type: "build_done" });
-    item = apply(item, { type: "checks_done", results: { work_item: W, revision: "abc1234", checks: [{ name: "unit", kind: "other", status: "pass" }] } });
+    item = apply(item, { type: "build_done", revision: REV });
+    item = apply(item, { type: "checks_done", results: requiredChecks(W) });
     expect(item).toMatchObject({ state: "review", risk_tier: "high" });
 
-    const lowReview = { ...JSON.parse(SAVED), risk_tier: "low", findings: [] };
-    item = apply(item, { type: "review_done", findings: lowReview });
+    const lowReview = { ...JSON.parse(SAVED), risk_tier: "low", files_reviewed: ["auth/login.ts"], findings: [] };
+    item = apply(item, { type: "review_done", findings: lowReview, risk });
     expect(item.risk_tier).toBe("high");
     expect(item.state).toBe("blocked");
     expect(item.blocked).toMatchObject({ reason: "high-risk", notify: DEFAULT_CONFIG.escalation.high_risk_to_human });

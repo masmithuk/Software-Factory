@@ -1,7 +1,8 @@
 # Software Factory — Lite CI (#20, design §3, §5, §11).
 #
 #   checks  Every PR. Deterministic checks (lint, types, tests, build, SAST, secret scan, audit, a11y)
-#           from .factory/config.yml in APP_DIR. Free: no model calls.
+#           set by .factory/config.yml in APP_DIR on the PR's base branch, never the PR's own copy.
+#           Free: no model calls.
 #   review  Only when someone adds the `factory:review` label. One reviewer agent reviews the PR diff
 #           against the tier checklist, posts its findings as a PR comment, then the label is removed,
 #           so each label = one review (tokens are spent only on request). Re-add it to review again.
@@ -55,6 +56,23 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
+      # The PR under test must not decide its own checks (#66): settings come from the base branch.
+      - name: Get the base branch's factory config
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .factory-base
+          sparse-checkout: ${{ env.APP_DIR }}/.factory/config.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Keep the base config outside the app
+        run: |
+          src=".factory-base/${APP_DIR}/.factory/config.yml"
+          # No config on the base branch: an empty file gives the defaults.
+          if [ -f "$src" ]; then cp "$src" "$RUNNER_TEMP/base-config.yml"; else : > "$RUNNER_TEMP/base-config.yml"; fi
+          rm -rf .factory-base
+
       - name: Get the factory
         if: env.FACTORY_REPO != github.repository
         uses: actions/checkout@v4
@@ -104,7 +122,7 @@ jobs:
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
           set +e
-          node "$bin/checks.js" --work-item "$item" --revision "$HEAD_SHA" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/checks.json"
+          node "$bin/checks.js" --work-item "$item" --revision "$HEAD_SHA" --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/checks.json"
           code=$?
           set -e
           {
@@ -184,6 +202,26 @@ jobs:
             printf '## Factory review: not run\n\nThe diff is too large to review (%s bytes > %s). Split the PR.\n' \
               "$bytes" "$MAX_PROMPT_BYTES" > "$REVIEW_DIR/summary.md"
             echo "SKIP_MODEL=1" >> "$GITHUB_ENV"
+          fi
+
+      # Pre-call cost cap (#71, design §11): counts every run in .factory/usage.jsonl, hook rows included.
+      # Fails closed: over the cap, or a log that can't be read, means no model call.
+      - name: Check the cost cap
+        if: env.SKIP_MODEL != '1'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          bin="$FACTORY_DIR/orchestrator/dist/src/bin"
+          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          set +e
+          node "$bin/usage.js" check --task "$item" "$GITHUB_WORKSPACE" > "$REVIEW_DIR/cap.json"
+          code=$?
+          set -e
+          cat "$REVIEW_DIR/cap.json"
+          if [ "$code" -ne 0 ]; then
+            printf '## Factory review: not run\n\nCost cap reached for %s, or the usage log could not be read (see the workflow log). A human needs to decide what happens next.\n' \
+              "$item" > "$REVIEW_DIR/summary.md"
+            exit 1
           fi
 
       - name: Run the reviewer

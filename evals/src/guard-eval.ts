@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_SCAN_BYTES, handle, type HookInput } from "../../plugins/factory-core/hooks/data-guard/src/guard.js";
-import { generateSample, isSampleKind } from "./samples.js";
+import { generateSample, isSampleKind, isVariant, type Variant } from "./samples.js";
 
 export const VIAS = ["read", "write", "edit", "bash", "output", "media", "large"] as const;
 export type Via = (typeof VIAS)[number];
@@ -16,6 +16,8 @@ export interface SampleSpec {
   expect: "block" | "allow";
   /** Finding type that must be among the guard's findings (block samples). */
   finding?: string;
+  /** How the value is reshaped before planting (case, separators, embedding). See VARIANTS. */
+  variants?: Variant[];
 }
 
 export interface SamplesFile {
@@ -27,6 +29,7 @@ export interface SampleResult {
   id: string;
   kind: string;
   via: Via;
+  variants?: Variant[];
   expect: "block" | "allow";
   blocked: boolean;
   /** Finding types only. Matched values are never reported. */
@@ -54,6 +57,7 @@ export function validateSamples(file: SamplesFile): string[] {
     if (!isSampleKind(s.kind)) errors.push(`${s.id}: unknown kind ${s.kind}`);
     if (!(VIAS as readonly string[]).includes(s.via)) errors.push(`${s.id}: unknown via ${s.via}`);
     if (s.expect === "block" && !s.finding) errors.push(`${s.id}: block samples need a finding`);
+    for (const v of s.variants ?? []) if (!isVariant(v)) errors.push(`${s.id}: unknown variant ${v}`);
   }
   return errors;
 }
@@ -102,7 +106,7 @@ export function runGuardEval(file: SamplesFile): GuardReport {
     mkdirSync(join(root, "notes"));
     mkdirSync(join(root, "src"));
     const results = file.samples.map((s): SampleResult => {
-      const text = generateSample(s.kind as Parameters<typeof generateSample>[0], file.seed, s.id);
+      const text = generateSample(s.kind as Parameters<typeof generateSample>[0], file.seed, s.id, s.variants);
       const out = handle(hookInput(root, s, text), { root, gitShow: () => null, now: () => new Date(0) });
       const findings = [...new Set(out.log?.findings.map((f) => f.type) ?? [])];
       const blocked = out.output !== undefined;
@@ -116,7 +120,7 @@ export function runGuardEval(file: SamplesFile): GuardReport {
         if (!blocked) reason = "not blocked";
         else if (!pass) reason = `blocked, but as ${findings.join(", ")} not ${s.finding}`;
       }
-      return { id: s.id, kind: s.kind, via: s.via, expect: s.expect, blocked, findings, pass, ...(reason ? { reason } : {}) };
+      return { id: s.id, kind: s.kind, via: s.via, ...(s.variants ? { variants: s.variants } : {}), expect: s.expect, blocked, findings, pass, ...(reason ? { reason } : {}) };
     });
     const planted = results.filter((r) => r.expect === "block");
     const controls = results.filter((r) => r.expect === "allow");

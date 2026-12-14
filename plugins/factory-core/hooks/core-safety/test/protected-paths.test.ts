@@ -14,12 +14,14 @@ import type { HookInput } from "../src/types.js";
 
 const CWD = "/repo";
 
-function run(input: HookInput, opts: { tier?: Tier | "garbage"; config?: string } = {}) {
+function run(input: HookInput, opts: { tier?: Tier | "garbage"; config?: string; cwd?: string } = {}) {
   const files: Record<string, string> = {};
   if (opts.tier) files[`${CWD}/.factory/state/work-item.json`] = opts.tier === "garbage" ? "{not json" : JSON.stringify({ tier: opts.tier });
   if (opts.config) files[`${CWD}/.factory/config.yml`] = opts.config;
-  return protectedPaths({ cwd: CWD, ...input }, { readFile: (p) => files[p] });
+  return protectedPaths({ cwd: opts.cwd ?? CWD, ...input }, { readFile: (p) => files[p], projectRoot: () => CWD });
 }
+
+const bash = (command: string): HookInput => ({ tool_name: "Bash", tool_input: { command } });
 
 const write = (path: string): HookInput => ({ tool_name: "Write", tool_input: { file_path: path, content: "x" } });
 
@@ -128,5 +130,76 @@ describe("protectedPaths hook", () => {
   it("allows shell reads of protected paths", () => {
     expect(run({ tool_name: "Bash", tool_input: { command: "cat .factory/config.yml 2>/dev/null | grep x" } }).decision).toBe("allow");
     expect(run({ tool_name: "Bash", tool_input: { command: "echo hi > out.txt" } }).decision).toBe("allow");
+  });
+});
+
+// #90: Claude Code's `cwd` follows `cd`, so it is not the repo root.
+describe("project root is not the session cwd (#90)", () => {
+  const sub = { cwd: "/repo/src" };
+
+  it("still protects paths when the agent has cd'd into a subfolder", () => {
+    expect(run(write("/repo/.github/workflows/ci.yml"), sub).decision).toBe("block");
+    expect(run(write("/repo/plugins/factory-core/hooks/data-guard/dist/cli.js"), sub).decision).toBe("block");
+    expect(run(write("/repo/.factory/data-clearance.yml"), { ...sub, tier: "high" }).decision).toBe("block");
+  });
+
+  it("reads the tier and the repo's config from the root, not the cwd", () => {
+    const config = "risk:\n  paths:\n    high: [payments/**]\n";
+    expect(run(write("/repo/payments/charge.ts"), { ...sub, config }).decision).toBe("block");
+    expect(run(write("/repo/.github/workflows/ci.yml"), { ...sub, tier: "high" }).decision).toBe("allow");
+  });
+
+  it("resolves relative paths against the cwd but matches them against the root", () => {
+    expect(run(write("../.github/x.yml"), sub).decision).toBe("block");
+    expect(run(bash("rm workflows/ci.yml"), { cwd: "/repo/.github" }).decision).toBe("block");
+    expect(run(write("app.ts"), sub).decision).toBe("allow");
+  });
+
+  it("fails closed when the project root cannot be found", () => {
+    const r = protectedPaths({ cwd: "/repo/src", ...write("/repo/src/app.ts") }, { readFile: () => undefined, projectRoot: () => undefined });
+    expect(r.decision).toBe("block");
+  });
+});
+
+// #94: the guard log is a never-path, and shell globs or directory operations can't reach it.
+describe("guard log and globbed shell targets (#94)", () => {
+  const high = { tier: "high" as const };
+
+  it("never allows writing the guard log, even at high tier", () => {
+    expect(run(write("/repo/.factory/data-guard.log"), high).decision).toBe("block");
+  });
+
+  it.each([
+    "rm .factory/data-guard.*",
+    ": > .factory/data-guard.lo?",
+    "cp /tmp/c.yml .factory/data-clearance.y?l",
+    "rm -rf .factory",
+    "mv .factory /tmp/x",
+    "rm .factory/{data-guard.log,x}",
+  ])("blocks `%s` at high tier", (cmd) => {
+    expect(run(bash(cmd), high).decision).toBe("block");
+  });
+
+  it("does not treat every glob or folder as protected", () => {
+    expect(run(bash("rm *.tmp")).decision).toBe("allow");
+    expect(run(bash("mv a.ts src/")).decision).toBe("allow");
+    expect(run(bash("rm .factory/config.y*"), high).decision).toBe("allow");
+  });
+});
+
+// #89 / #88: markers and git's own ref store are never agent-writable.
+describe(".synthetic markers and .git (#89, #88)", () => {
+  const high = { tier: "high" as const };
+
+  it("never lets agents create or change a .synthetic marker", () => {
+    expect(run(write("/repo/data/.synthetic"), high).decision).toBe("block");
+    expect(run(write("/repo/.synthetic"), high).decision).toBe("block");
+    expect(run(bash("touch data/.synthetic"), high).decision).toBe("block");
+    expect(run(bash("cp x data/.synth*"), high).decision).toBe("block");
+  });
+
+  it("never lets agents write git's refs directly", () => {
+    expect(run(bash("echo abc > .git/refs/remotes/origin/main"), high).decision).toBe("block");
+    expect(run(write("/repo/.git/packed-refs"), high).decision).toBe("block");
   });
 });

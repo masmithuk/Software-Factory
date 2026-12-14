@@ -129,6 +129,28 @@ const GUIDES: Readonly<Record<BlockReason, Guide>> = {
       "Restart the item once the cause is understood.",
     ],
   },
+  "unresolved-finding": {
+    summary: () => "fixer did not fix a blocking finding",
+    needed:
+      "A person to decide on a blocking review finding the fixer disputed, deferred or skipped. " +
+      "The fixer can't overrule the reviewer.",
+    options: [
+      "If the finding is right, fix it by hand or resume the item to `fixing`.",
+      "If the finding is wrong, record why on this issue and resume the item to `checks` for a fresh review.",
+      "Split the deferred work into its own ticket, then resume.",
+    ],
+  },
+  "unreported-change": {
+    summary: () => "fix commit changed files the fixer did not report",
+    needed:
+      "A person to check the fix commit: it changed files the fixer did not list, so they would have escaped " +
+      "re-review. Treat it as a possible injection until understood.",
+    options: [
+      "Inspect the commit's full diff, especially the unreported files.",
+      "Revert the unexpected changes, then resume the item to `checks`.",
+      "If the changes are fine, resume the item to `checks`; the next review covers the whole change.",
+    ],
+  },
   manual: {
     summary: () => "escalated by an agent",
     needed: "A person to read the agent's note and decide.",
@@ -167,6 +189,10 @@ function isoTime(ts: string): string {
   return Number.isNaN(d.getTime()) ? "unknown" : d.toISOString();
 }
 
+function isDataGuardNote(note: string): boolean {
+  return note.startsWith("data-guard:");
+}
+
 function historyTable(entries: HistoryEntry[], withNotes: boolean): string[] {
   if (!entries.length) return ["_No history recorded._"];
   const shown = entries.slice(-MAX_HISTORY_ROWS);
@@ -177,7 +203,8 @@ function historyTable(entries: HistoryEntry[], withNotes: boolean): string[] {
   ];
   for (const e of shown) {
     const row = [cell(e.at), cell(e.event), cell(`${e.from} → ${e.to}`)];
-    if (withNotes) row.push(e.note ? cell(e.note) : "");
+    // Items saved before #73 may still hold a data-guard detail in the note: never show it.
+    if (withNotes) row.push(!e.note ? "" : isDataGuardNote(e.note) ? "_withheld (data guard)_" : cell(e.note));
     lines.push(`| ${row.join(" | ")} |`);
   }
   return lines;

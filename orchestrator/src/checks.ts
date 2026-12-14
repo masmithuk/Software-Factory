@@ -32,8 +32,31 @@ export const CHECK_KINDS = [
 ] as const satisfies readonly CheckKind[];
 export type StageCheckKind = (typeof CHECK_KINDS)[number];
 
+/**
+ * Checks that always run and can never be skipped, disabled or replaced (design §5 step 4).
+ * The config loader refuses to change them; the runner and the gate enforce them too.
+ */
+export const ALWAYS_REQUIRED: readonly StageCheckKind[] = ["secret-scan"];
+
+/**
+ * Check kinds that must report a real result (pass, fail or error) before review:
+ * every kind the trusted config enables, plus the always-required ones. Only a kind
+ * the config turned off is optional and may be `skipped` or missing (#69).
+ */
+export function requiredCheckKinds(config: Pick<FactoryConfig, "checks">): StageCheckKind[] {
+  return CHECK_KINDS.filter((k) => ALWAYS_REQUIRED.includes(k) || config.checks.run[k].enabled);
+}
+
+/** Required kinds that are missing from `results` or reported as `skipped`. Empty means none. */
+export function missingRequiredChecks(results: CheckResults, config: Pick<FactoryConfig, "checks">): StageCheckKind[] {
+  return requiredCheckKinds(config).filter((k) => {
+    const of = results.checks.filter((c) => c.kind === k);
+    return of.length === 0 || of.some((c) => c.status === "skipped");
+  });
+}
+
 export interface CheckCommand {
-  /** false: not run, reported as `skipped` so the gap is visible. */
+  /** false: not run, reported as `skipped` so the gap is visible. Ignored for `ALWAYS_REQUIRED` kinds. */
   enabled: boolean;
   /** Shell command, run from the repo root. */
   command: string;
@@ -478,7 +501,7 @@ export interface RunChecksOptions {
   /** Repo root. */
   cwd: string;
   config: Pick<FactoryConfig, "checks">;
-  /** Run only these kinds; the rest are reported as `skipped`. */
+  /** Run only these kinds (plus `ALWAYS_REQUIRED`); the rest are reported as `skipped`. */
   only?: readonly StageCheckKind[];
   exec?: Exec;
   /** For tests. */
@@ -495,8 +518,10 @@ export async function runChecks(opts: RunChecksOptions): Promise<CheckResults> {
   const { timeout_seconds, max_issues_per_check, run } = opts.config.checks;
   const checks: CheckResult[] = [];
   for (const kind of CHECK_KINDS) {
-    const c = run[kind];
-    if (!c.enabled || (opts.only && !opts.only.includes(kind))) {
+    // The secret scan always runs, whatever a config object or `only` says (#69).
+    // Its command and format are pinned by the config loader (#66).
+    const c = ALWAYS_REQUIRED.includes(kind) ? { ...run[kind], enabled: true } : run[kind];
+    if (!c.enabled || (opts.only && !opts.only.includes(kind) && !ALWAYS_REQUIRED.includes(kind))) {
       checks.push({ name: kind, kind, status: "skipped", summary: c.enabled ? "not selected" : "disabled in config" });
       continue;
     }
@@ -520,7 +545,13 @@ export async function runChecks(opts: RunChecksOptions): Promise<CheckResults> {
   return results;
 }
 
-/** True when every check passed or was skipped: the only case where LLM review may start. */
-export function checksGreen(results: CheckResults): boolean {
-  return results.checks.every((c) => c.status === "pass" || c.status === "skipped");
+/**
+ * True when every check passed or was skipped, and no required check was skipped or
+ * left out: the only case where LLM review may start. Mirrors the gate in state.ts.
+ */
+export function checksGreen(results: CheckResults, config: Pick<FactoryConfig, "checks">): boolean {
+  return (
+    results.checks.every((c) => c.status === "pass" || c.status === "skipped") &&
+    missingRequiredChecks(results, config).length === 0
+  );
 }

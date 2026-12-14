@@ -1,8 +1,9 @@
 // Protected paths: block edits to sensitive paths unless the work item's tier allows it.
 // Interim tier/config sources are described in ADR 0011.
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { matchesGlob } from "./glob.js";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { expandBraces, overlapsRule } from "./shell-glob.js";
 import { allow, block, FILE_TOOLS, str, type HookInput, type HookResult } from "./types.js";
 
 export type Tier = "low" | "medium" | "high";
@@ -15,10 +16,13 @@ export interface ProtectedPath {
 
 const RANK: Record<MinTier, number> = { low: 0, medium: 1, high: 2, never: 3 };
 
-/** Order matters: the first matching rule wins, so the strictest rules come first. */
+/** Every matching rule applies, so a path gets the strictest tier of any rule that covers it. */
 export const DEFAULT_PROTECTED_PATHS: ProtectedPath[] = [
   { glob: ".factory/data-clearance.yml", minTier: "never" },
+  { glob: ".factory/data-guard.log", minTier: "never" },
   { glob: ".factory/state/**", minTier: "never" },
+  { glob: "**/.synthetic", minTier: "never" },
+  { glob: ".git/**", minTier: "never" },
   { glob: ".factory/**", minTier: "high" },
   { glob: ".github/**", minTier: "high" },
   { glob: "**/CODEOWNERS", minTier: "high" },
@@ -102,23 +106,51 @@ export function loadRules(configYaml: string | undefined): ProtectedPath[] {
   return [...DEFAULT_PROTECTED_PATHS, ...high.map((glob): ProtectedPath => ({ glob, minTier: "high" }))];
 }
 
+/**
+ * The strictest rule covering a repo-relative path. The path may be a shell glob or a folder
+ * (deleting or moving `.factory` touches the never-paths inside it), see shell-glob.ts (#94).
+ */
 export function ruleFor(relPath: string, rules: ProtectedPath[]): ProtectedPath | undefined {
-  return rules.find((r) => matchesGlob(relPath, r.glob));
+  let best: ProtectedPath | undefined;
+  for (const rule of rules) {
+    if (overlapsRule(relPath, rule.glob) && (!best || RANK[rule.minTier] > RANK[best.minTier])) best = rule;
+  }
+  return best;
 }
 
-/** Repo-relative POSIX path, or undefined if the path is outside the project. */
-export function toRepoPath(path: string, cwd: string): string | undefined {
+/**
+ * Repo-relative POSIX path, or undefined if the path is outside the project.
+ * Relative paths are resolved against the session's cwd, then made relative to the project root (#90).
+ */
+export function toRepoPath(path: string, cwd: string, root: string = cwd): string | undefined {
   const abs = isAbsolute(path) ? path : join(cwd, path);
-  const rel = relative(cwd, abs);
+  const rel = relative(resolve(root), abs);
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return undefined;
   return rel.split(sep).join("/");
 }
 
-// Shell commands that write, move or delete files.
-const SHELL_WRITE = /(>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b|\bchmod\b|\bln\b|\btouch\b|\bdd\b)/;
+// Shell commands that write, move or delete files, including git commands that write the working tree.
+const SHELL_WRITE =
+  /(>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b|\bchmod\b|\bln\b|\btouch\b|\bdd\b|\binstall\b|\brsync\b|\bpatch\b|\bgit\b[^;&|]*\b(checkout|restore|mv|rm|apply|update-index|checkout-index|read-tree|stash)\b)/;
 
 export interface ProtectedPathsDeps {
   readFile: (path: string) => string | undefined;
+  /** The project root for a session cwd, or undefined if it can't be found (then the hook blocks). */
+  projectRoot?: (cwd: string) => string | undefined;
+}
+
+/**
+ * Claude Code's `cwd` follows `cd`, so it is not the repo root (#90).
+ * Use CLAUDE_PROJECT_DIR (as the data guard does), else git's top level for the cwd.
+ */
+export function defaultProjectRoot(cwd: string): string | undefined {
+  if (process.env.CLAUDE_PROJECT_DIR) return process.env.CLAUDE_PROJECT_DIR;
+  try {
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return top || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const fsDeps: ProtectedPathsDeps = {
@@ -129,26 +161,34 @@ const fsDeps: ProtectedPathsDeps = {
       return undefined;
     }
   },
+  projectRoot: defaultProjectRoot,
 };
 
 export function protectedPaths(input: HookInput, deps: ProtectedPathsDeps = fsDeps): HookResult {
   const cwd = input.cwd ?? process.cwd();
-  const rules = loadRules(deps.readFile(join(cwd, CONFIG_FILE)));
-  const tier = parseTier(deps.readFile(join(cwd, WORK_ITEM_FILE)));
+  const tool = input.tool_name ?? "";
+  const root = (deps.projectRoot ?? defaultProjectRoot)(cwd);
+  if (!root) {
+    return block(
+      "protected-paths",
+      `Blocked ${tool}: could not find the project root (no CLAUDE_PROJECT_DIR and ${cwd} is not in a git repo), so protected paths can't be checked.`,
+    );
+  }
+  const rules = loadRules(deps.readFile(join(root, CONFIG_FILE)));
+  const tier = parseTier(deps.readFile(join(root, WORK_ITEM_FILE)));
 
   const targets: string[] = [];
-  const tool = input.tool_name ?? "";
   const field = FILE_TOOLS[tool];
   if (field) {
     const p = str(input.tool_input?.[field]);
-    const rel = p ? toRepoPath(p, cwd) : undefined;
+    const rel = p ? toRepoPath(p, cwd, root) : undefined;
     if (rel) targets.push(rel);
   } else if (tool === "Bash") {
     // Harmless redirections (to /dev/null, fd duplication) are not writes.
     const cmd = (str(input.tool_input?.command) ?? "").replace(/\d*>>?&?\s*(\/dev\/null|&?\d)\b/g, " ");
     if (SHELL_WRITE.test(cmd)) {
-      for (const token of cmd.split(/[\s;&|<>()"'`]+/)) {
-        const rel = token ? toRepoPath(token, cwd) : undefined;
+      for (const token of cmd.split(/[\s;&|<>()"'`]+/).flatMap(expandBraces)) {
+        const rel = token ? toRepoPath(token, cwd, root) : undefined;
         if (rel && ruleFor(rel, rules)) targets.push(rel);
       }
     }

@@ -11,7 +11,9 @@ import { buildEscalationIssue } from "../src/escalation.js";
 import { newWorkItem, transition, type WorkItem } from "../src/state.js";
 import {
   appendUsage,
+  assertUnderCap,
   cappedTokens,
+  type CapCheck,
   checkCap,
   readUsage,
   recordUsage,
@@ -103,7 +105,7 @@ describe("recordUsage", () => {
   it("counts every run of the work item, not just the last", async () => {
     await recordUsage(file, run(), cfg(2500));
     await recordUsage(file, run({ work_item: "#17" }), cfg(2500));
-    const second = await recordUsage(file, run({ stage: "fix", task: "fix round 1" }), cfg(2500));
+    const second = await recordUsage(file, run({ stage: "fix", task: "fix-round-1" }), cfg(2500));
     expect(second.total_tokens).toBe(2000);
     expect(second.event).toBeUndefined();
     const third = await recordUsage(file, run({ stage: "review", task: "re-review" }), cfg(2500));
@@ -182,5 +184,80 @@ describe("usage-recorder hook rows (#52)", () => {
     const entries = await readUsage(join(dir, USAGE_LOG)); // throws if any line breaks the contract
     expect(entries.length).toBeGreaterThan(0);
     expect(entries.every((e) => e.work_item === "#52")).toBe(true);
+  });
+});
+
+// #71: the cap must be checked before a call, and must count rows the usage-recorder
+// hook appends straight to the log (they never pass through recordUsage).
+describe("assertUnderCap: pre-call cap check (#71)", () => {
+  /** A row as the hook writes it: appended directly, outcome ok, no cap check. */
+  const hookRow = (input: number, output: number) =>
+    `${JSON.stringify({
+      timestamp: "2026-12-11T12:00:00.000Z",
+      work_item: "#16",
+      stage: "fix",
+      task: "fixer",
+      model: "claude-sonnet-test",
+      tokens: { input, output, cache_read: 9999, cache_write: 0 },
+      outcome: "ok",
+    })}\n`;
+
+  /** The refusal's event; fails the test if the call was allowed. */
+  function refused(r: CapCheck) {
+    if (r.ok) throw new Error(`expected a refusal, got ${JSON.stringify(r)}`);
+    return r;
+  }
+
+  async function writeLog(text: string) {
+    await mkdir(join(dir, ".factory"), { recursive: true });
+    await writeFile(file, text, "utf8");
+  }
+
+  it("blocks the next call when hook-written rows already exceed the cap", async () => {
+    await writeLog(hookRow(100_000, 5_000) + hookRow(100_000, 5_000)); // 210,000 capped tokens
+    const r = refused(await assertUnderCap(dir, "#16", cfg(200_000)));
+    expect(r.event).toMatchObject({ type: "guard_tripped", guard: "cost-cap" });
+    expect(r.total).toBe(210_000);
+
+    // The orchestrator turns the event into a cost-cap block before dispatching.
+    const t = transition({ ...newWorkItem("#16"), state: "fixing" } as WorkItem, r.event, cfg(200_000), NOW);
+    expect(t.ok && t.item.state).toBe("blocked");
+    expect(t.ok && t.item.blocked?.reason).toBe("cost-cap");
+  });
+
+  it("blocks at exactly the cap", async () => {
+    await writeLog(hookRow(150_000, 50_000));
+    expect((await assertUnderCap(dir, "#16", cfg(200_000))).ok).toBe(false);
+  });
+
+  it("allows the call under the cap, counting only this work item", async () => {
+    await writeLog(hookRow(1_000, 0) + hookRow(500_000, 0).replace('"#16"', '"#17"'));
+    const r = await assertUnderCap(dir, "#16", cfg(200_000));
+    expect(r).toEqual({ ok: true, total: 1_000, cap: 200_000 });
+  });
+
+  it("treats a missing log as nothing spent", async () => {
+    expect(await assertUnderCap(dir, "#16", cfg(200_000))).toEqual({ ok: true, total: 0, cap: 200_000 });
+  });
+
+  it("fails closed when the log has a bad line", async () => {
+    await writeLog(hookRow(1, 1) + "{not json\n");
+    const r = refused(await assertUnderCap(dir, "#16", cfg(200_000)));
+    expect(r.event).toMatchObject({ type: "guard_tripped", guard: "cost-cap" });
+    expect(r.event.type === "guard_tripped" && r.event.detail).toMatch(/could not read/);
+  });
+
+  it("fails closed when the log can't be read at all", async () => {
+    await mkdir(file, { recursive: true }); // a directory where the file should be
+    const r = refused(await assertUnderCap(dir, "#16", cfg(200_000)));
+    expect(r.event).toMatchObject({ guard: "cost-cap" });
+  });
+
+  it("factory.yml runs `usage check` before the reviewer's claude -p call", async () => {
+    const wf = await readFile(fileURLToPath(new URL("../../.github/workflows/factory.yml", import.meta.url)), "utf8");
+    const check = wf.indexOf("bin/usage.js\" check");
+    const call = wf.indexOf("claude -p");
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(call);
   });
 });

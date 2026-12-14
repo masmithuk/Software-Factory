@@ -25,13 +25,15 @@ function fakeChecks(override: Record<string, CheckName[]> = {}): NonNullable<Run
 /** A fake reviewer that leaves one finding of the given shape on the first changed file of every diff. */
 function nitter(severity: "minor" | "major", category = "style-rule"): ModelRunner {
   return async ({ prompt }) => {
-    const path = /^- (demo-app\/\S+)$/m.exec(prompt)![1]!;
+    // files_reviewed must cover the whole brief (#68); the nit goes on the first file.
+    const files = [...prompt.matchAll(/^- (demo-app\/\S+)$/gm)].map((m) => m[1]!);
+    const path = files[0]!;
     return JSON.stringify({
       work_item: "#19",
       reviewer: "reviewer-lite",
       model: "sonnet",
       risk_tier: "medium",
-      files_reviewed: [path],
+      files_reviewed: files,
       findings: [
         {
           id: "R1",

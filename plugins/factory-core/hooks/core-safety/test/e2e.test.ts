@@ -1,6 +1,6 @@
 // Runs the committed dist/ hooks exactly as Claude Code would: JSON on stdin, exit code 2 blocks.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,11 +10,13 @@ import { FAKE } from "./fake-secrets.js";
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pluginRoot = join(pkg, "../..");
 
-function hook(name: string, input: unknown, env: Record<string, string> = {}) {
+function hook(name: string, input: unknown, env: Record<string, string | undefined> = {}) {
+  const merged: Record<string, string | undefined> = { ...process.env, ...env };
+  for (const k of Object.keys(merged)) if (merged[k] === undefined) delete merged[k];
   const r = spawnSync("node", [join(pkg, "dist/bin", `${name}.js`)], {
     input: typeof input === "string" ? input : JSON.stringify(input),
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: merged as NodeJS.ProcessEnv,
   });
   return { code: r.status, stderr: r.stderr, stdout: r.stdout };
 }
@@ -54,6 +56,24 @@ describe("compiled hooks over stdin", () => {
     expect(hook("require-tests", { session_id, cwd, hook_event_name: "Stop" }, env).code).toBe(2);
     expect(hook("record-activity", { session_id, cwd, tool_name: "Bash", tool_input: { command: "npm test" }, tool_response: {} }, env).code).toBe(0);
     expect(hook("require-tests", { session_id, cwd, hook_event_name: "Stop" }, env).code).toBe(0);
+  });
+
+  // #90: reproduced with the compiled hook; the agent has run `cd src`.
+  it("protected-paths still blocks CI edits when cwd is a subfolder", () => {
+    const repo = mkdtempSync(join(tmpdir(), "factory-e2e-repo-"));
+    spawnSync("git", ["init", "-q", repo]);
+    mkdirSync(join(repo, "src"));
+    const ci = { tool_name: "Write", tool_input: { file_path: join(repo, ".github/workflows/ci.yml"), content: "x" } };
+    expect(hook("protected-paths", { cwd: repo, ...ci }, { CLAUDE_PROJECT_DIR: undefined }).code).toBe(2);
+    expect(hook("protected-paths", { cwd: join(repo, "src"), ...ci }, { CLAUDE_PROJECT_DIR: undefined }).code).toBe(2);
+    expect(hook("protected-paths", { cwd: join(repo, "src"), ...ci }, { CLAUDE_PROJECT_DIR: repo }).code).toBe(2);
+  });
+
+  // #88: step 3 of the reproduction.
+  it("git-safety blocks moving origin's refs", () => {
+    for (const command of ["git update-ref refs/remotes/origin/HEAD HEAD", "git symbolic-ref refs/remotes/origin/HEAD refs/heads/x"]) {
+      expect(hook("git-safety", { cwd, tool_name: "Bash", tool_input: { command } }).code).toBe(2);
+    }
   });
 
   it("fails closed on unreadable input", () => {

@@ -8,6 +8,8 @@ risk:
   # Glob patterns that set the starting risk tier of a change.
   paths:
     low: ["docs/**", "**/*.md"]
+    # Also protected paths (ADR 0011): agents need a high-tier work item to edit these, so list
+    # only code that really needs that. Adding e.g. `src/**` blocks agent edits under src/.
     high: ["auth/**", "infra/**", "**/migrations/**"]
   # Signals that bump a change up a tier.
   bump:
@@ -19,13 +21,14 @@ risk:
     new_dependency: true       # adding a dependency bumps the tier
     migration: true            # adding a migration bumps the tier
 
-# When the factory stops and raises a `factory:blocked` issue.
+# When the factory notifies the owner (a `factory:blocked` issue). These settings only control the
+# notification: a tripped data guard or cost cap always blocks the item, whatever is set here.
 escalation:
   max_fix_rounds: 3            # fix rounds without green before escalating
   on_repeat_fingerprint: true  # same failure fingerprint recurs within one PR
-  on_data_guard: true          # live-data guard tripped
+  on_data_guard: true          # live-data guard tripped. Always on: false is ignored (with a warning)
   on_ambiguous_result: true    # a check result can't be interpreted
-  on_cost_cap: true            # caps.max_tokens_per_task reached
+  on_cost_cap: true            # caps.max_tokens_per_task reached. false still blocks, without notifying
   high_risk_to_human: true     # high-risk change after first review (Lite)
 
 caps:

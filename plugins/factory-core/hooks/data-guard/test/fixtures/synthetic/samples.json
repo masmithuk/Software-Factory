@@ -34,6 +34,31 @@
     "version-number": "version 1.2.3",
     "unix-timestamp": "1733917000000",
     "few-names": "Alice Brown, Ben Carter",
-    "plain-prose": "The Software Factory reviews pull requests before humans merge them."
+    "plain-prose": "The Software Factory reviews pull requests before humans merge them.",
+    "example-iban-lower": "gb82 west 1234 5698 7654 32",
+    "hmrc-example-ni-lower": "qq 12 34 56 c"
+  },
+  "caseVariants": {
+    "ni-number": [
+      "employee ni: ab 12 34 56 c",
+      "Employee NI: Ab123456c"
+    ],
+    "uk-postcode": [
+      "address: 1 test street, testtown aa1 9zz",
+      "Address: Aa1 9Zz",
+      "postcode=aa19zz"
+    ],
+    "vehicle-reg": [
+      "car reg ab51 cde",
+      "Car reg Ab51 cDe"
+    ],
+    "iban": [
+      "iban gb62synt00001234567890",
+      "IBAN Gb62 Synt 0000 1234 5678 90"
+    ],
+    "driving-licence": [
+      "licence testa905159ab9xy",
+      "licence TestA905159aB9xY"
+    ]
   }
 }

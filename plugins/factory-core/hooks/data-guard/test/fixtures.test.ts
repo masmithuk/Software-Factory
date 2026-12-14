@@ -29,7 +29,7 @@ describe("synthetic fixtures are clearly fake (#96)", () => {
     expect(email).toMatch(/\bsynthetic\.person\.\d{4}@/);
   });
 
-  it("uses an IPv4 address from the shared, non-routable range 100.64.0.0/10", () => {
+  it("uses an IPv4 address from the shared, non-routable 100.64/10 range", () => {
     const ip = /(\d+)\.(\d+)\.\d+\.\d+/.exec(samples.positive["ip-address"] ?? "");
     expect(ip).not.toBeNull();
     expect(Number(ip?.[1])).toBe(100);

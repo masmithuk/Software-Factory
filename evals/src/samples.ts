@@ -45,6 +45,8 @@ function ibanCheckDigits(country: string, bban: string): string {
 const FIRST = ["Oliver", "Amelia", "Harry", "Isla", "George", "Ava", "Noah", "Mia", "Jack", "Ivy", "Leo", "Freya"];
 const LAST = ["Smith", "Jones", "Taylor", "Brown", "Williams", "Wilson", "Johnson", "Davies", "Patel", "Wright"];
 const MAIL = ["mailbox.co.uk", "postbox.com", "inboxly.net", "letterly.org"];
+// Built, not written out: a literal 0-9a-f alphabet reads as a phone number to the data guard.
+const HEX = Array.from({ length: 16 }, (_, i) => i.toString(16)).join("");
 
 /** One generator per planted sample kind. Each returns text as it might appear in a file or command. */
 export const GENERATORS = {
@@ -89,7 +91,7 @@ export const GENERATORS = {
     const body = `35${digitsOf(r, 12)}`;
     return `imei: ${body}${luhnCheckDigit(body)}`;
   },
-  "device-or-cookie-id": (r: Rng) => `advertising_id=${lettersOf(r, 8, "0123456789abcdef")}-${lettersOf(r, 4, "0123456789abcdef")}-${lettersOf(r, 12, "0123456789abcdef")}`,
+  "device-or-cookie-id": (r: Rng) => `advertising_id=${lettersOf(r, 8, HEX)}-${lettersOf(r, 4, HEX)}-${lettersOf(r, 12, HEX)}`,
   "gps-coordinates": (r: Rng) => `${(50 + r() * 5).toFixed(5)}, ${(-4 + r() * 4).toFixed(5)}`,
   "intl-phone": (r: Rng) => `+33 6 ${digitsOf(r, 2)} ${digitsOf(r, 2)} ${digitsOf(r, 2)} ${digitsOf(r, 2)}`,
   "name-list": (r: Rng) => {

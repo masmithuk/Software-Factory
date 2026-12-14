@@ -161,13 +161,13 @@ Layer 1 — hooks (deterministic, cannot be bypassed by agents):
 - Photo, video, audio and other files that can't be scanned as text are treated as live.
 - **When unsure whether data is test or real, treat it as real.** Uncertain matches are blocked like certain ones and logged as `uncertain`. Only values guaranteed not to be real are skipped (reserved email domains, Ofcom drama numbers, documentation IP ranges, published test card numbers).
 - On a match: block, warn, log to `.factory/data-guard.log` (finding type and line, never the value), escalate. If the guard itself fails, it blocks.
-- Agents may never write `.factory/data-clearance.yml` or the guard log.
+- Agents may never write `.factory/data-clearance.yml`, the guard log or a `.synthetic` marker. A shell command that names the clearance file or the log is blocked whatever the verb (git plumbing can write them without a redirect). Globs, brace lists and folder operations (`rm .factory/data-guard.*`, `rm -rf .factory`) count if they could reach a protected file.
 - Implementation: `plugins/factory-core/hooks/data-guard/`.
 - No production credentials or connection strings are ever available to factory agents.
 
 Layer 2 — clearance rule:
-- Test data must be synthetic (seeded generators) and live in marked fixture folders (e.g. `fixtures/synthetic/` containing a `.synthetic` marker).
-- Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR. The guard reads it from the default branch (`origin/HEAD`, else `origin/main`), never the working copy. Format:
+- Test data must be synthetic (seeded generators) and live in marked fixture folders (e.g. `fixtures/synthetic/` containing a `.synthetic` marker). A marker only counts once it is on the default branch; one that exists only in the working copy is ignored.
+- Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR. The guard reads it from the default branch (`refs/remotes/origin/HEAD`, else `refs/remotes/origin/main`, fully qualified so a local tag or branch can't shadow them), never the working copy. git-safety blocks the commands that could move those refs locally or repoint origin (`update-ref`, `symbolic-ref` writes, `replace`, `remote add/set-url/set-head/...`, remote/url/include config, fetch/pull/push into explicit local refs), and protected-paths blocks direct writes under `.git/`. Format:
   ```yaml
   cleared:
     - path: "seed/**"          # glob, repo-relative

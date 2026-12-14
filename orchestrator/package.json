@@ -21,7 +21,8 @@
     "provenance": "npm run build && node dist/src/bin/provenance.js",
     "digest": "npm run build && node dist/src/bin/digest.js",
     "explain": "npm run build && node dist/src/bin/explain.js",
-    "review": "npm run build && node dist/src/bin/review.js"
+    "review": "npm run build && node dist/src/bin/review.js",
+    "resolve": "npm run build && node dist/src/bin/resolve.js"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

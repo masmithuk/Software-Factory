@@ -73,6 +73,90 @@ describe("PreToolUse blocks real-looking data", () => {
   });
 });
 
+describe("PreToolUse scans files that Bash and Grep would read (#92)", () => {
+  const bash = (command: string, cwd?: string): ReturnType<typeof handle> =>
+    handle({ ...pre("Bash", { command }), ...(cwd ? { cwd } : {}) }, { root, gitShow: noGit });
+  const findingTypes = (r: ReturnType<typeof handle>): string[] => r.log?.findings.map((f) => f.type) ?? [];
+
+  it("blocks shell reads of a live-data file before it runs", () => {
+    put("data/users.txt", LIVE);
+    for (const cmd of [
+      "head data/users.txt",
+      "cat data/users.txt",
+      "sed -n '1,5p' data/users.txt",
+      "grep -n x data/users.txt | sort",
+      "jq . < data/users.txt",
+      `cat "${join(root, "data/users.txt")}"`,
+      "cd data && tail -n 3 'users.txt'",
+    ]) {
+      const r = bash(cmd);
+      expect({ cmd, denied: denied(r) }).toEqual({ cmd, denied: true });
+      expect(findingTypes(r)).toContain("ni-number");
+    }
+  });
+
+  it("resolves relative paths against the hook's cwd", () => {
+    put("data/users.txt", LIVE);
+    expect(denied(bash("cat users.txt", join(root, "data")))).toBe(true);
+  });
+
+  it("blocks recursive searches over a folder holding live data", () => {
+    put("data/sub/users.txt", LIVE);
+    expect(denied(bash("grep -rn needle data/"))).toBe(true);
+    expect(denied(bash("rg needle data"))).toBe(true);
+  });
+
+  it("blocks reads it cannot resolve (globs, variables, substitutions): unsure means real", () => {
+    put("data/users.txt", LIVE);
+    for (const cmd of ["cat data/*.txt", "head $FILE", "cat $(ls data)", "cat `ls data`"]) {
+      const r = bash(cmd);
+      expect({ cmd, denied: denied(r) }).toEqual({ cmd, denied: true });
+      expect(findingTypes(r)).toContain("unresolved-read-path");
+    }
+  });
+
+  it("allows reads of clean, synthetic or cleared files, and commands that do not read content", () => {
+    put("src/a.ts", CLEAN);
+    put("data/users.txt", LIVE);
+    put("fixtures/synthetic/.synthetic", "");
+    put("fixtures/synthetic/users.txt", LIVE);
+    for (const cmd of [
+      "cat src/a.ts",
+      "cat fixtures/synthetic/users.txt",
+      "grep -rn needle fixtures/synthetic",
+      "ls data",
+      "rm data/users.txt",
+      "git rm -q data/users.txt",
+      "mv data/users.txt data/old.txt",
+      "grep -E 'a|b*' src/a.ts",
+      "ls src/*.ts",
+      "echo done > data/users.txt",
+      "cd /tmp && cat data/users.txt",
+    ]) {
+      expect({ cmd, r: bash(cmd) }).toEqual({ cmd, r: {} });
+    }
+  });
+
+  it("scans what a content-mode Grep would show", () => {
+    put("data/users.txt", LIVE);
+    const grep = (tool_input: Record<string, unknown>): ReturnType<typeof handle> => handle(pre("Grep", tool_input), { root, gitShow: noGit });
+    expect(denied(grep({ pattern: "x", path: join(root, "data"), output_mode: "content" }))).toBe(true);
+    expect(denied(grep({ pattern: "x", path: join(root, "data/users.txt"), output_mode: "content" }))).toBe(true);
+    expect(denied(handle({ ...pre("Grep", { pattern: "x", output_mode: "content" }), cwd: join(root, "data") }, { root, gitShow: noGit }))).toBe(true);
+    // Only file names or counts: no content reaches the agent before PostToolUse.
+    expect(grep({ pattern: "x", path: join(root, "data") })).toEqual({});
+    expect(grep({ pattern: "x", path: join(root, "data"), output_mode: "count" })).toEqual({});
+  });
+
+  it("is wired to Grep in hooks.json", () => {
+    const hooks = JSON.parse(readFileSync(new URL("../../hooks.json", import.meta.url), "utf8")) as {
+      hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
+    };
+    const guard = hooks.hooks.PreToolUse.find((h) => h.hooks.some((c) => c.command.includes("data-guard")));
+    expect(guard?.matcher.split("|")).toContain("Grep");
+  });
+});
+
 describe("PostToolUse flags tool output", () => {
   it("blocks with a reason when output holds live-looking data", () => {
     const r = handle(

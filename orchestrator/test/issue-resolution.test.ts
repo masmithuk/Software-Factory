@@ -256,7 +256,7 @@ describe("resolve CLI (dry-run harness)", () => {
   let repo: string;
   const run = (args: string[]) => {
     try {
-      return { code: 0, out: execFileSync("node", [bin, ...args, repo], { encoding: "utf8", stdio: "pipe" }) };
+      return { code: 0, out: execFileSync("node", [bin, ...args, repo], { encoding: "utf8", stdio: "pipe", env: { ...process.env, GITHUB_TOKEN: "" } }) };
     } catch (e) {
       const err = e as { status: number; stdout: string };
       return { code: err.status, out: err.stdout };
@@ -291,6 +291,13 @@ describe("resolve CLI (dry-run harness)", () => {
     const e = labelled("factory:resume-checks", { sender: { login: "synthetic-factory", type: "User" } });
     const r = run(["--event", eventFile(e), "--factory-logins", "synthetic-factory", "--dry-run", "--permission", "write"]);
     expect(r.code).toBe(1);
+  });
+
+  it("--store issue needs a repo and a token, and an unknown store is a usage error (#98)", () => {
+    const e = eventFile(labelled("factory:resume-checks"));
+    expect(run(["--event", e, "--store", "issue", "--dry-run", "--permission", "write"]).code).toBe(2);
+    expect(run(["--event", e, "--store", "issue", "--repo", "synthetic-org/synthetic-repo", "--dry-run", "--permission", "write"]).code).toBe(2);
+    expect(run(["--event", e, "--store", "cloud", "--dry-run", "--permission", "write"]).code).toBe(2);
   });
 
   it("refuses --permission outside dry-run, and runs without a token only in dry-run", () => {

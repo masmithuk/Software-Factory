@@ -7,6 +7,8 @@
 # The orchestrator checks the actor is a person with write access (bots, github-actions[bot] and the
 # factory's own account are rejected), applies the change to the work item, and records who/when/why in
 # its history and provenance. Rejections are logged and explained in an issue comment.
+# Work-item state lives on the work item's own issue as one comment written by this workflow's token
+# (#98, ADR 0013); look-alike comments by anyone else are ignored. Needs `issues: write` only.
 # No model calls; no secrets beyond the workflow's own token.
 #
 # Setup: copy this file to .github/workflows/factory-resolve.yml, set the `# per-repo` lines, and create
@@ -31,7 +33,8 @@ concurrency:
 env:
   FACTORY_REPO: masmithuk/software-factory      # per-repo
   FACTORY_REF: main                             # per-repo: unused here; this repo is the factory
-  STATE_DIR: .factory/state                     # per-repo: where work-item state lives
+  STATE_STORE: issue                            # per-repo: issue (state comment on the work item's issue) or file
+  STATE_DIR: .factory/state                     # per-repo: where work-item state lives with STATE_STORE=file
   FACTORY_LOGINS: ""                            # per-repo: comma-separated accounts the factory acts as
 
 jobs:
@@ -80,7 +83,7 @@ jobs:
         run: |
           set +e
           node "$FACTORY_DIR/orchestrator/dist/src/bin/resolve.js" --event "$GITHUB_EVENT_PATH" \
-            --repo "$GITHUB_REPOSITORY" --state-dir "$STATE_DIR" --factory-logins "$FACTORY_LOGINS" \
+            --repo "$GITHUB_REPOSITORY" --store "$STATE_STORE" --state-dir "$STATE_DIR" --factory-logins "$FACTORY_LOGINS" \
             "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/resolution.json"
           code=$?
           set -e

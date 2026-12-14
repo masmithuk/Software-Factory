@@ -8,9 +8,14 @@
 //   review parse --brief <dir>/brief.json --reply <reply.json> [--markdown <out.md>]
 //     Checks the reviewer's reply (Claude Code `--output-format json`, or raw JSON) against the contract and
 //     the brief, writes the PR comment markdown, prints the reviewer-findings JSON.
-// Exit 0: no blocking findings. Exit 1: blocking findings. Exit 2: bad usage, or a reply that can't be
-// trusted (fails closed: the PR is treated as unreviewed).
-// Spends no tokens and changes no work-item state.
+//   review record --brief <dir>/brief.json --findings <findings.json> [--store file|issue] [--state-dir <dir>]
+//                 [--repo <owner/name>] [--factory-logins a,b] [repoRoot]
+//     Applies the review to the stored work item (#98): `review_done` through the gate, saved back to the
+//     store (`--store issue`: the state comment on the work item's issue, ADR 0013). Prints a
+//     RecordReviewResult JSON. Skipped if the item has no stored state or isn't waiting for review.
+// Exit 0: no blocking findings (record: recorded or skipped). Exit 1: blocking findings (record: the gate
+// rejected the review). Exit 2: bad usage, or a reply or stored state that can't be trusted (fails closed).
+// Spends no tokens. Only `record` changes work-item state, and only through the orchestrator's gate.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -20,17 +25,21 @@ import {
   addedDependencies,
   agentInstructions,
   prepareCiReview,
+  recordCiReview,
   summariseReview,
   workItemFromPr,
 } from "../ci-review.js";
 import { loadConfig } from "../config.js";
-import type { RiskTier, WorkItemId } from "../contracts.js";
+import type { RiskResult, RiskTier, WorkItemId } from "../contracts.js";
+import { selectStateStore } from "../issue-state.js";
+import { STATE_DIR } from "../store.js";
 import type { ReviewBrief } from "../review.js";
 
 const HELP = [
   "usage: review work-item --pr-number <n> [--pr-body-file <f>]",
   "       review prompt --base <ref> (--work-item '#n' | --pr-number <n> [--pr-body-file <f>]) --out <dir> [repoRoot]",
   "       review parse --brief <brief.json> --reply <reply.json> [--markdown <out.md>]",
+  "       review record --brief <brief.json> --findings <findings.json> [--store file|issue] [--state-dir <dir>] [--repo <owner/name>] [--factory-logins a,b] [repoRoot]",
 ].join("\n");
 
 // dist/src/bin → repo root, where the factory-core plugin lives.
@@ -112,6 +121,28 @@ function parse(values: Record<string, string | undefined>): number {
   return outcome.blocking > 0 ? 1 : 0;
 }
 
+async function record(values: Record<string, string | undefined>, root: string): Promise<number> {
+  if (!values.brief || !values.findings) throw new UsageError("record needs --brief and --findings");
+  const saved = JSON.parse(readFileSync(resolve(values.brief), "utf8")) as { risk: RiskResult };
+  const findings: unknown = JSON.parse(readFileSync(resolve(values.findings), "utf8"));
+  let store;
+  try {
+    store = selectStateStore({
+      ...(values.store ? { kind: values.store } : {}),
+      stateDir: resolve(root, values["state-dir"] ?? STATE_DIR),
+      ...(values.repo ? { repo: values.repo } : {}),
+      ...(process.env.GITHUB_TOKEN ? { token: process.env.GITHUB_TOKEN } : {}),
+      ...(process.env.GITHUB_API_URL ? { apiUrl: process.env.GITHUB_API_URL } : {}),
+      factoryLogins: (values["factory-logins"] ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const result = await recordCiReview({ store, risk: saved.risk, findings, config: await loadConfig(root) });
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return result.outcome === "rejected" ? 1 : 0;
+}
+
 try {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2),
@@ -125,6 +156,11 @@ try {
       brief: { type: "string" },
       reply: { type: "string" },
       markdown: { type: "string" },
+      findings: { type: "string" },
+      store: { type: "string" },
+      "state-dir": { type: "string" },
+      repo: { type: "string" },
+      "factory-logins": { type: "string" },
     },
   });
   const [command, repoRoot] = positionals;
@@ -132,6 +168,7 @@ try {
   if (command === "work-item") process.stdout.write(`${resolveWorkItem(values)}\n`);
   else if (command === "prompt") process.exitCode = await prompt(values, root);
   else if (command === "parse") process.exitCode = parse(values);
+  else if (command === "record") process.exitCode = await record(values, root);
   else throw new UsageError(command ? `unknown command: ${command}` : "missing command");
 } catch (err) {
   process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n${err instanceof UsageError ? `${HELP}\n` : ""}`);

@@ -11,3 +11,6 @@ coverage/
 
 # Runtime usage log (#16): written by each run, never committed
 **/.factory/usage.jsonl
+
+# Local work-item state (#98): CI keeps state on the work item's issue instead (ADR 0013)
+.factory/state/

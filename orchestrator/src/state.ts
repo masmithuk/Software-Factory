@@ -431,6 +431,9 @@ function resolve(
   };
 }
 
+/** What history records for a data-guard block in place of the guard's detail (#73). */
+export const DATA_GUARD_HISTORY_NOTE = "detail withheld (see .factory/data-guard.log)";
+
 /**
  * Apply one event to a work item. Pure: returns a new item, never mutates.
  * Rejected events leave the item unchanged and explain why.
@@ -453,8 +456,10 @@ export function transition(
     return { ok: false, error: `transition ${item.state} → ${to} not allowed` };
   }
 
+  // The data guard's detail can hold a matched value, so history (which escalation issues and the
+  // digest show) keeps only a value-free note. The detail stays on `blocked` while the item is blocked (#73).
   const note = "block" in d
-    ? [`${d.block}: ${d.detail}`, d.notify ? undefined : "no issue raised (escalation off)", d.warning && `warning: ${d.warning}`]
+    ? [`${d.block}: ${d.block === "data-guard" ? DATA_GUARD_HISTORY_NOTE : d.detail}`, d.notify ? undefined : "no issue raised (escalation off)", d.warning && `warning: ${d.warning}`]
         .filter(Boolean).join("; ")
     : d.note;
   const entry: HistoryEntry = { at: now.toISOString(), event: event.type, from: item.state, to, ...(note ? { note } : {}) };

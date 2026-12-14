@@ -57,6 +57,9 @@ jobs:
     if: github.event.action != 'labeled' || github.event.label.name == 'factory:review'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read # the PR's changed-file list, for the never-paths check
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,6 +147,30 @@ jobs:
       - name: Build the orchestrator
         working-directory: ${{ env.FACTORY_DIR }}
         run: npm ci && npm run build -w orchestrator
+
+      # Data clearance and runtime files (#115, ADR 0014). Judged by the gate from the base branch,
+      # out of any agent's reach: a clearance change must be its own PR; the guard log and work-item
+      # state must never be committed. Free: no model calls.
+      - name: Never-paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          bin="$FACTORY_DIR/orchestrator/dist/src/bin/never-paths.js"
+          # The gate decides its own checks (#72): a factory release or base commit from before
+          # #115 has no never-paths check to run. The PR under test can't change which gate runs.
+          if [ ! -f "$bin" ]; then
+            echo "::warning::This factory gate predates the never-paths check (#115); skipped."
+            exit 0
+          fi
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$RUNNER_TEMP/pr-files.json"
+          set +e
+          node "$bin" --files "$RUNNER_TEMP/pr-files.json" > "$RUNNER_TEMP/never-paths.json"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/never-paths.json"
+          jq -r '.violations[] | "::error::" + .' "$RUNNER_TEMP/never-paths.json" || true
+          exit $code
 
       - name: Install app dependencies
         working-directory: ${{ env.APP_DIR }}

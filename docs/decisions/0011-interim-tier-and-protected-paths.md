@@ -1,6 +1,6 @@
 # 0011. Where hooks get protected paths and the work-item tier
 
-Date: 2026-12-11 · Status: Accepted (tier source updated by #7; root, matching and never-paths updated by #88, #89, #90, #94)
+Date: 2026-12-11 · Status: Accepted (tier source updated by #7; root, matching and never-paths updated by #88, #89, #90, #94; symlinks and enforcement updated by #115, ADR 0014)
 
 ## Context
 The protected-paths hook (#6) must know which paths are protected and the current work item's risk tier. The config schema (#2) exists and rejects unknown keys. Risk tiering (#7) computes the tier (`orchestrator/src/risk.ts`).
@@ -12,6 +12,7 @@ The protected-paths hook (#6) must know which paths are protected and the curren
   - **never** (agents may not edit at any tier): `.factory/data-clearance.yml`, `.factory/data-guard.log`, `.factory/state/**`, `**/.synthetic`, `.git/**`
   - **high**: `.factory/**`, `.github/**`, `**/CODEOWNERS`, `.claude-plugin/**`, `plugins/*/hooks/**`, and every `risk.paths.high` glob
 - Config can only add protected paths. It cannot remove the built-in ones.
+- **Enforcement (#115, ADR 0014):** this hook matches text, so it is a first line only. The never-paths are also write-denied to agent Bash by the OS sandbox, and checked in CI. A file-tool path counts where it is written and where its symlinks lead.
 - **Shell targets:** a shell word counts if it could reach a protected path: a glob or brace list that could expand to one, or a folder that holds one (for rules anchored at the root; `**/` rules match by name only). Shell `*` and `?` don't match a leading dot, as in bash.
 - **Project root:** `CLAUDE_PROJECT_DIR`, else the git top level of the hook's `cwd`; if neither is found the hook blocks. Claude Code's `cwd` follows `cd`, so it is never used as the root. Relative paths are resolved against `cwd`, then matched against the root. Config and tier are read from the root.
 - **Current tier** is read from `.factory/state/work-item.json` (`{ "tier": "low" | "medium" | "high", "id"?: "#<n>" }`; `id` added in #52 for the usage recorder), written only by the orchestrator via `writeWorkItemTier()` in `orchestrator/src/risk.ts`, from `computeRisk()` (design §6).

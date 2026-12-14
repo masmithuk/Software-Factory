@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { realPath } from "./real-path.js";
 import { expandBraces, overlapsRule } from "./shell-glob.js";
 import { allow, block, FILE_TOOLS, str, type HookInput, type HookResult } from "./types.js";
 
@@ -177,12 +178,20 @@ export function protectedPaths(input: HookInput, deps: ProtectedPathsDeps = fsDe
   const rules = loadRules(deps.readFile(join(root, CONFIG_FILE)));
   const tier = parseTier(deps.readFile(join(root, WORK_ITEM_FILE)));
 
+  // A path counts where it is written and where its symlinks lead (#115): file tools run outside
+  // the Bash sandbox, so a link made earlier could otherwise point them at a never-path.
+  const realRoot = realPath(root);
   const targets: string[] = [];
+  const addTarget = (p: string): void => {
+    const rel = toRepoPath(p, cwd, root);
+    if (rel) targets.push(rel);
+    const real = toRepoPath(realPath(isAbsolute(p) ? p : join(cwd, p)), realRoot, realRoot);
+    if (real && real !== rel) targets.push(real);
+  };
   const field = FILE_TOOLS[tool];
   if (field) {
     const p = str(input.tool_input?.[field]);
-    const rel = p ? toRepoPath(p, cwd, root) : undefined;
-    if (rel) targets.push(rel);
+    if (p) addTarget(p);
   } else if (tool === "Bash") {
     // Harmless redirections (to /dev/null, fd duplication) are not writes.
     const cmd = (str(input.tool_input?.command) ?? "").replace(/\d*>>?&?\s*(\/dev\/null|&?\d)\b/g, " ");

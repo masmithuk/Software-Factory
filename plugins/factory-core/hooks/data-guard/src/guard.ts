@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { MEDIA_EXTENSIONS, scanText, type Finding } from "./detectors.js";
 import {
-  CLEARANCE_FILE, LOG_FILE, MARKER, clearedGlobs, gitShow, inSyntheticFolder, isCleared, isProtected, shellTargets,
+  CLEARANCE_FILE, LOG_FILE, MARKER, clearedGlobs, gitShow, inSyntheticFolder, isCleared, isProtected, realPath, shellTargets,
   toRepoPath,
   type GitShow,
 } from "./exclusions.js";
@@ -108,7 +108,12 @@ function scanTargets(targets: ReadTarget[], isExcluded: (abs: string) => boolean
     return inWalk ? found.filter((f) => f.type !== "unscannable-file") : found;
   };
 
+  // Symlinks are followed (`grep -R`, `rg -L` do), each real folder walked once (#115).
+  const walked = new Set<string>();
   const walk = (dir: string): Finding[] | null => {
+    const realDir = realPath(dir);
+    if (walked.has(realDir)) return [];
+    walked.add(realDir);
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -118,10 +123,21 @@ function scanTargets(targets: ReadTarget[], isExcluded: (abs: string) => boolean
     for (const e of entries) {
       if (WALK_SKIP.has(e.name)) continue;
       const abs = join(dir, e.name);
-      if (e.isDirectory()) {
+      let isDir = e.isDirectory();
+      let isFile = e.isFile();
+      if (e.isSymbolicLink()) {
+        try {
+          const target = statSync(abs);
+          isDir = target.isDirectory();
+          isFile = target.isFile();
+        } catch {
+          continue; // dangling link: nothing to read
+        }
+      }
+      if (isDir) {
         const found = walk(abs);
         if (found === null || found.length) return found;
-      } else if (e.isFile()) {
+      } else if (isFile) {
         if (++files > MAX_WALK_FILES) return null;
         try {
           bytes += statSync(abs).size;
@@ -225,14 +241,19 @@ export function handle(input: HookInput, deps: Deps): HookResult {
   const cwd = input.cwd ?? root;
   // Clearance is read from git once per call, however many files a walk checks.
   let globs: string[] | undefined;
-  const isExcluded = (file: string): boolean =>
-    inSyntheticFolder(root, file, show) || isCleared(root, file, (globs ??= clearedGlobs(root, show)));
+  // Judged where a path really leads, so a symlink in a cleared folder can't clear live data (#115).
+  const realRoot = realPath(root);
+  const isExcluded = (file: string): boolean => {
+    const real = realPath(file);
+    return inSyntheticFolder(realRoot, real, show) || isCleared(realRoot, real, (globs ??= clearedGlobs(root, show)));
+  };
+  const writesProtected = (file: string): boolean => isProtected(root, file) || isProtected(realRoot, realPath(file));
 
   let findings: Finding[] = [];
   let reason = "";
 
   if (event === "PreToolUse") {
-    if (abs && WRITE_TOOLS.has(tool) && isProtected(root, abs)) {
+    if (abs && WRITE_TOOLS.has(tool) && writesProtected(abs)) {
       findings = [{ type: "protected-file", confidence: "high", line: 0 }];
       reason = `Live-data guard: agents may not write ${CLEARANCE_FILE}, ${LOG_FILE} or a ${MARKER} marker. Changes to clearance go through a human-reviewed PR.`;
     } else if (tool === "Bash") {

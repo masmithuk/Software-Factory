@@ -16,7 +16,8 @@ Read this, then open only what your ticket names.
 | [design.md §11](design.md#11-cost-control) | Cost and context discipline | Anything that spends tokens |
 | [design.md §12–13](design.md#12-repository-layout) | Repo layout, releasing | Adding folders, versioning |
 | [design.md §14](design.md#14-v1-definition-of-done) | v1 done criteria | Evals, acceptance |
-| [decisions/](decisions/) | ADRs 0001–0013, one decision each | Ticket names a specific ADR |
+| [decisions/](decisions/) | ADRs 0001–0014, one decision each | Ticket names a specific ADR |
 | [ADR 0011](decisions/0011-interim-tier-and-protected-paths.md) | Protected paths (incl. `risk.paths.high`) and where hooks read the work-item tier | Hooks, tiering (#7), config (#2) |
 | [ADR 0012](decisions/0012-hooks-ship-compiled-js.md) | Hooks ship as committed compiled JS; safety hooks fail closed (exit 2), recording hooks such as usage fail open (exit 0) | Adding or changing any hook code |
 | [ADR 0013](decisions/0013-work-item-state-on-the-ticket.md) | Work-item state as one factory-owned comment on the item's issue; `StateStore` (file / issue-comment), trusted authors, public-state allow-list | Loading or saving work-item state, CI resume (#58), review recording (#20) |
+| [ADR 0014](decisions/0014-sandbox-and-ci-enforce-never-paths.md) | OS sandbox (`.claude/settings.json`) and the CI `Never-paths` check protect the clearance, the guard log, the tier and origin's refs; hooks are a first line only | Hooks, sandbox settings, data clearance, anything that adds a trust anchor |

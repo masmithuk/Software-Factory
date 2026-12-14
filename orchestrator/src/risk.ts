@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import type { FactoryConfig } from "./config.js";
 import type { RiskReason, RiskResult, RiskTier, WorkItemId } from "./contracts.js";
 import { matchesGlob } from "./glob.js";
+import { CLEARANCE_GLOBS } from "./never-paths.js";
 
 export const TIERS = ["low", "medium", "high"] as const satisfies readonly RiskTier[];
 
@@ -65,8 +66,10 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
   const byRule = new Map<string, { tier: RiskTier; paths: string[] }>();
   const unknown: string[] = [];
   const highPaths: string[] = [];
+  // Data clearance always needs the owner (design §8, #115), whatever the repo's path rules say.
+  const withClearance = { ...paths, high: [...CLEARANCE_GLOBS, ...paths.high] };
   for (const f of input.files) {
-    const { tier, glob } = pathTier(f.path, paths);
+    const { tier, glob } = pathTier(f.path, withClearance);
     if (tier === "high") highPaths.push(f.path);
     if (glob === undefined) {
       unknown.push(f.path);

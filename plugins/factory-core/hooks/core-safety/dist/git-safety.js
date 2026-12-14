@@ -12,7 +12,10 @@ export function splitCommands(command) {
     }
     return out;
 }
-/** For a `git ...` word list, the subcommand and its args (skipping global options like -C dir). */
+/**
+ * For a `git ...` word list, the subcommand and its args (skipping global options like -C dir).
+ * `configs` holds the values of `-c key=value` and `--config-env=key=VAR` global options.
+ */
 export function gitInvocation(words) {
     const gitAt = words.findIndex((w) => w === "git" || w.endsWith("/git"));
     if (gitAt < 0)
@@ -22,22 +25,45 @@ export function gitInvocation(words) {
         return undefined;
     }
     let i = gitAt + 1;
+    const configs = [];
     while (i < words.length && words[i].startsWith("-")) {
-        i += ["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(words[i]) ? 2 : 1;
+        const w = words[i];
+        if (w === "-c" && words[i + 1] !== undefined)
+            configs.push(words[i + 1]);
+        else if (w.startsWith("--config-env="))
+            configs.push(w.slice("--config-env=".length));
+        i += ["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(w) ? 2 : 1;
     }
     const sub = words[i];
-    return sub === undefined ? undefined : { sub, args: words.slice(i + 1) };
+    return sub === undefined ? undefined : { sub, args: words.slice(i + 1), configs };
 }
 const hasFlag = (args, ...flags) => args.some((a) => flags.includes(a) || flags.some((f) => /^-[a-zA-Z]$/.test(f) && /^-[a-zA-Z]+$/.test(a) && a.includes(f[1])));
 const isProtected = (ref) => {
     const name = ref.replace(/^\+/, "").replace(/^refs\/heads\//, "");
     return PROTECTED_BRANCHES.includes(name);
 };
+// The live-data guard trusts origin's refs for clearance (design §8), so agents must not be able to
+// move them locally, point origin somewhere else, or swap objects (#88).
+const REF_FORGERY = "the live-data guard trusts origin's refs, so changing them locally is not allowed";
+/** Config keys that change where origin's refs come from. */
+const REMOTE_CONFIG_KEY = /^(remote|url|include|includeif)\./i;
+const REMOTE_WRITES = ["add", "set-url", "set-head", "set-branches", "rename", "rm", "remove"];
+const CONFIG_READS = ["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "get", "list"];
+const isUrl = (s) => s.includes("://") || /^[\w.-]+@[\w.-]+:/.test(s);
+/** Explicit `src:dst` refspecs (or --refmap) on fetch/pull can write any local ref, including refs/remotes/origin/*. */
+function fetchWritesRefs(args) {
+    if (args.some((a) => a.startsWith("--refmap")))
+        return true;
+    const positional = args.filter((a) => !a.startsWith("-"));
+    return positional.slice(1).some((r) => r.includes(":") && !isUrl(r));
+}
 /** Returns a reason string if the git invocation is unsafe, otherwise undefined. */
-export function checkGit(sub, args, currentBranch) {
+export function checkGit(sub, args, currentBranch, configs = []) {
     if (hasFlag(args, "--no-verify") || (sub === "commit" && hasFlag(args, "-n"))) {
         return "bypassing git hooks (--no-verify) is not allowed";
     }
+    if (configs.some((c) => REMOTE_CONFIG_KEY.test(c)))
+        return `overriding remote config with -c: ${REF_FORGERY}`;
     const onProtected = currentBranch !== undefined && PROTECTED_BRANCHES.includes(currentBranch);
     switch (sub) {
         case "push": {
@@ -57,6 +83,8 @@ export function checkGit(sub, args, currentBranch) {
                 return `pushing to ${PROTECTED_BRANCHES.join("/")} is not allowed; push a feature branch and open a PR`;
             if (hasFlag(args, "--all"))
                 return "pushing all branches is not allowed";
+            if (destinations.some((d) => /^refs\/(remotes|replace)\//.test(d.replace(/^\+/, ""))))
+                return `pushing into refs/remotes: ${REF_FORGERY}`;
             if (refspecs.length === 0 && onProtected)
                 return `you are on ${currentBranch}; pushing it is not allowed`;
             return undefined;
@@ -87,7 +115,27 @@ export function checkGit(sub, args, currentBranch) {
         case "filter-repo":
             return "rewriting repository history is not allowed";
         case "update-ref":
-            return hasFlag(args, "-d") ? "deleting refs is not allowed" : undefined;
+            return `git update-ref: ${REF_FORGERY}`;
+        case "symbolic-ref":
+            return hasFlag(args, "-d", "--delete") || args.filter((a) => !a.startsWith("-")).length >= 2
+                ? `changing symbolic refs: ${REF_FORGERY}`
+                : undefined;
+        case "replace":
+            return args.length === 0 || hasFlag(args, "-l", "--list") ? undefined : `git replace: ${REF_FORGERY}`;
+        case "remote": {
+            const action = args.find((a) => !a.startsWith("-"));
+            return action && REMOTE_WRITES.includes(action) ? `git remote ${action}: ${REF_FORGERY}` : undefined;
+        }
+        case "config":
+            if (hasFlag(args, "-e", "--edit"))
+                return `editing git config: ${REF_FORGERY}`;
+            if (args.some((a) => CONFIG_READS.includes(a)))
+                return undefined;
+            return args.some((a) => REMOTE_CONFIG_KEY.test(a)) ? `changing remote config: ${REF_FORGERY}` : undefined;
+        case "fetch":
+            return fetchWritesRefs(args) ? `fetching into an explicit local ref: ${REF_FORGERY}` : undefined;
+        case "pull":
+            return fetchWritesRefs(args) ? `pulling into an explicit local ref: ${REF_FORGERY}` : undefined;
         case "reflog":
             return args[0] === "expire" || args[0] === "delete" ? "expiring the reflog is not allowed" : undefined;
         case "stash":
@@ -129,7 +177,7 @@ export function gitSafety(input, deps = realDeps) {
             branch = deps.currentBranch(input.cwd ?? process.cwd());
             branchLoaded = true;
         }
-        const reason = checkGit(inv.sub, inv.args, branch);
+        const reason = checkGit(inv.sub, inv.args, branch, inv.configs);
         if (reason)
             return block("git-safety", `Blocked \`${words.join(" ")}\`: ${reason}. Ask a human if this is really needed.`);
     }

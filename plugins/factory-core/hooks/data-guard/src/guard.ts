@@ -5,7 +5,8 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { MEDIA_EXTENSIONS, scanText, type Finding } from "./detectors.js";
 import {
-  CLEARANCE_FILE, LOG_FILE, clearedGlobs, gitShow, inSyntheticFolder, isCleared, isProtected, toRepoPath,
+  CLEARANCE_FILE, LOG_FILE, MARKER, clearedGlobs, gitShow, inSyntheticFolder, isCleared, isProtected, shellTargets,
+  toRepoPath,
   type GitShow,
 } from "./exclusions.js";
 import { shellReads, type ReadTarget } from "./shell-reads.js";
@@ -195,8 +196,9 @@ function writtenText(tool: string, input: Record<string, unknown>): string {
 
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const FILE_TOOLS = new Set(["Read", ...WRITE_TOOLS]);
-const PROTECTED_IN_SHELL = /(data-clearance\.yml|data-guard\.log)/;
-const SHELL_WRITE = /(>|\btee\b|\bsed\s+-i|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bdd\b|\bchmod\b|\bln\b)/;
+// Shell commands that write, move or delete files, including git commands that write the working tree.
+const SHELL_WRITE =
+  /(>|\btee\b|\bsed\s+-i|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bdd\b|\bchmod\b|\bln\b|\btouch\b|\binstall\b|\brsync\b|\bpatch\b|\bgit\b[^;&|]*\b(checkout|restore|mv|rm|apply|update-index|checkout-index|read-tree|stash)\b)/;
 
 function filePath(input: Record<string, unknown>): string | undefined {
   return str(input.file_path) ?? str(input.notebook_path) ?? str(input.path);
@@ -224,7 +226,7 @@ export function handle(input: HookInput, deps: Deps): HookResult {
   // Clearance is read from git once per call, however many files a walk checks.
   let globs: string[] | undefined;
   const isExcluded = (file: string): boolean =>
-    inSyntheticFolder(root, file) || isCleared(root, file, (globs ??= clearedGlobs(root, show)));
+    inSyntheticFolder(root, file, show) || isCleared(root, file, (globs ??= clearedGlobs(root, show)));
 
   let findings: Finding[] = [];
   let reason = "";
@@ -232,12 +234,16 @@ export function handle(input: HookInput, deps: Deps): HookResult {
   if (event === "PreToolUse") {
     if (abs && WRITE_TOOLS.has(tool) && isProtected(root, abs)) {
       findings = [{ type: "protected-file", confidence: "high", line: 0 }];
-      reason = `Live-data guard: agents may not write ${CLEARANCE_FILE} or ${LOG_FILE}. Changes to clearance go through a human-reviewed PR.`;
+      reason = `Live-data guard: agents may not write ${CLEARANCE_FILE}, ${LOG_FILE} or a ${MARKER} marker. Changes to clearance go through a human-reviewed PR.`;
     } else if (tool === "Bash") {
       const cmd = str(toolInput.command) ?? "";
-      if (PROTECTED_IN_SHELL.test(cmd) && SHELL_WRITE.test(cmd)) {
+      const reach = shellTargets(cmd, root, cwd);
+      const writes = SHELL_WRITE.test(cmd);
+      if (reach.named || (writes && (reach.target || reach.marker))) {
         findings = [{ type: "protected-file", confidence: "uncertain", line: 0 }];
-        reason = `Live-data guard: this command may change ${CLEARANCE_FILE} or ${LOG_FILE}, which agents may not do.`;
+        reason =
+          `Live-data guard: this command names or may change ${CLEARANCE_FILE}, ${LOG_FILE} or a ${MARKER} marker, ` +
+          "which agents may not do. Read the clearance file with the Read tool; changes go through a human-reviewed PR.";
       } else {
         const reads = shellReads(cmd, cwd);
         findings = scanText(cmd);

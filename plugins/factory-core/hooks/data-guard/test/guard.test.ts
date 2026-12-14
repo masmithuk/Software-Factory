@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { MAX_SCAN_BYTES, handle, writeLog, type HookInput } from "../src/guard.js";
-import { parseClearance, globToRegExp, type GitShow } from "../src/exclusions.js";
+import { DEFAULT_REFS, parseClearance, globToRegExp, type GitShow } from "../src/exclusions.js";
 
 const samples = JSON.parse(
   readFileSync(new URL("./fixtures/synthetic/samples.json", import.meta.url), "utf8"),
@@ -15,6 +15,9 @@ const cliPath = new URL("../dist/bin/data-guard.js", import.meta.url).pathname;
 
 let root: string;
 const noGit: GitShow = () => null;
+// The `fixtures/synthetic` marker is merged on the default branch; nothing else is (#89).
+const syntheticOnMain: GitShow = (_r, ref, path) =>
+  ref === DEFAULT_REFS[0] && path === "fixtures/synthetic/.synthetic" ? "" : null;
 const put = (rel: string, content: string): string => {
   const abs = join(root, rel);
   mkdirSync(dirname(abs), { recursive: true });
@@ -75,7 +78,7 @@ describe("PreToolUse blocks real-looking data", () => {
 
 describe("PreToolUse scans files that Bash and Grep would read (#92)", () => {
   const bash = (command: string, cwd?: string): ReturnType<typeof handle> =>
-    handle({ ...pre("Bash", { command }), ...(cwd ? { cwd } : {}) }, { root, gitShow: noGit });
+    handle({ ...pre("Bash", { command }), ...(cwd ? { cwd } : {}) }, { root, gitShow: syntheticOnMain });
   const findingTypes = (r: ReturnType<typeof handle>): string[] => r.log?.findings.map((f) => f.type) ?? [];
 
   it("blocks shell reads of a live-data file before it runs", () => {
@@ -241,14 +244,34 @@ describe("PostToolUse treats output it cannot fully scan as real (#93)", () => {
 });
 
 describe("fixture exclusions", () => {
-  it("skips files under a folder with a .synthetic marker", () => {
+  it("skips files under a folder whose .synthetic marker is on the default branch", () => {
     put("fixtures/synthetic/.synthetic", "");
+    const merged: GitShow = (_r, ref, path) => (ref === DEFAULT_REFS[0] && path === "fixtures/synthetic/.synthetic" ? "" : null);
     const file = put("fixtures/synthetic/people/users.txt", LIVE);
-    expect(handle(pre("Read", { file_path: file }), { root, gitShow: noGit })).toEqual({});
-    expect(handle(pre("Write", { file_path: file, content: LIVE }), { root, gitShow: noGit })).toEqual({});
+    expect(handle(pre("Read", { file_path: file }), { root, gitShow: merged })).toEqual({});
+    expect(handle(pre("Write", { file_path: file, content: LIVE }), { root, gitShow: merged })).toEqual({});
     expect(
-      handle({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: file }, tool_response: LIVE }, { root, gitShow: noGit }),
+      handle({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: file }, tool_response: LIVE }, { root, gitShow: merged }),
     ).toEqual({});
+  });
+
+  // #89: a marker the agent creates is a self-claim, so it never clears data.
+  it("ignores a .synthetic marker that is only in the working copy (#89)", () => {
+    const file = put("data/users.txt", LIVE);
+    expect(denied(handle(pre("Read", { file_path: file }), { root, gitShow: noGit }))).toBe(true);
+    put("data/.synthetic", "");
+    expect(denied(handle(pre("Read", { file_path: file }), { root, gitShow: noGit }))).toBe(true);
+    put(".synthetic", "");
+    expect(denied(handle(pre("Read", { file_path: file }), { root, gitShow: noGit }))).toBe(true);
+    const post = handle({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: file }, tool_response: LIVE }, { root, gitShow: noGit });
+    expect(post.output?.decision).toBe("block");
+  });
+
+  it("never lets agents create a .synthetic marker (#89)", () => {
+    expect(denied(handle(pre("Write", { file_path: join(root, "data/.synthetic"), content: "" }), { root, gitShow: noGit }))).toBe(true);
+    for (const command of ["touch data/.synthetic", "cp /dev/null data/.synthetic", ": > data/.synth*", "git checkout stash@{0} -- data/.synthetic"]) {
+      expect(denied(handle(pre("Bash", { command }), { root, gitShow: noGit })), command).toBe(true);
+    }
   });
 
   it("does not skip a sibling folder without the marker", () => {
@@ -273,7 +296,7 @@ describe("clearance file", () => {
   });
 
   it("clears paths listed on the default branch", () => {
-    const show: GitShow = (_r, ref) => (ref === "origin/HEAD" ? clearance : null);
+    const show: GitShow = (_r, ref) => (ref === DEFAULT_REFS[0] ? clearance : null);
     const file = put("seed/users.csv", LIVE);
     expect(handle(pre("Read", { file_path: file }), { root, gitShow: show })).toEqual({});
   });
@@ -349,7 +372,73 @@ describe("file paths are scanned and redacted (#95)", () => {
   it("leaves synthetic fixture folders alone", () => {
     put("fixtures/synthetic/.synthetic", "");
     const file = put(`fixtures/synthetic/${email}.csv`, CLEAN);
-    expect(handle(pre("Read", { file_path: file }), { root, gitShow: noGit })).toEqual({});
+    expect(handle(pre("Read", { file_path: file }), { root, gitShow: syntheticOnMain })).toEqual({});
+  });
+});
+
+// #88: clearance must come from origin's refs; anything an agent can make locally does not count.
+describe("forged default-branch refs (#88)", () => {
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-C", cwd, ...args], { encoding: "utf8" });
+
+  it("ignores a local tag or branch named like origin's default branch", () => {
+    git(root, "init", "-q", "-b", "feat/x");
+    put(".factory/data-clearance.yml", 'cleared:\n  - path: "**"\n');
+    git(root, "add", ".");
+    git(root, "commit", "-q", "-m", "wip");
+    git(root, "tag", "origin/main");
+    git(root, "branch", "origin/HEAD");
+    const file = put("data/users.txt", LIVE);
+    expect(denied(handle(pre("Read", { file_path: file }), { root }))).toBe(true);
+  });
+
+  it("ignores a .synthetic marker committed locally but not on origin", () => {
+    git(root, "init", "-q", "-b", "feat/x");
+    put("data/.synthetic", "");
+    const file = put("data/users.txt", LIVE);
+    git(root, "add", ".");
+    git(root, "commit", "-q", "-m", "wip");
+    git(root, "tag", "origin/main");
+    expect(denied(handle(pre("Read", { file_path: file }), { root }))).toBe(true);
+  });
+
+  it("honours a .synthetic marker that is on origin's default branch", () => {
+    const remote = mkdtempSync(join(tmpdir(), "data-guard-remote-"));
+    git(remote, "init", "-q", "--bare", "-b", "main");
+    git(root, "init", "-q", "-b", "main");
+    put("fixtures/synthetic/.synthetic", "");
+    git(root, "add", ".");
+    git(root, "commit", "-q", "-m", "marker");
+    git(root, "remote", "add", "origin", remote);
+    git(root, "-c", "push.negotiate=false", "push", "-q", "origin", "main");
+    git(root, "fetch", "-q", "origin");
+    expect(handle(pre("Read", { file_path: put("fixtures/synthetic/users.txt", LIVE) }), { root })).toEqual({});
+    put("data/.synthetic", "");
+    expect(denied(handle(pre("Read", { file_path: put("data/users.txt", LIVE) }), { root }))).toBe(true);
+  });
+
+  it("blocks shell plumbing that names the clearance file, whatever the verb", () => {
+    const command = "git update-index --add --cacheinfo 100644,$(git hash-object -w /tmp/c.yml),.factory/data-clearance.yml && git commit -q -m wip";
+    expect(denied(handle(pre("Bash", { command }), { root, gitShow: noGit }))).toBe(true);
+  });
+});
+
+// #94: globs and directory operations must not reach the clearance file or the log.
+describe("globbed shell targets (#94)", () => {
+  it.each([
+    "rm .factory/data-guard.*",
+    ": > .factory/data-guard.lo?",
+    "cp /tmp/c.yml .factory/data-clearance.y?l",
+    "rm -rf .factory",
+    "mv .factory /tmp/x",
+    "rm .factory/*.log",
+    "rm .factory/{data-guard,x}.log",
+  ])("blocks `%s`", (command) => {
+    expect(denied(handle(pre("Bash", { command }), { root, gitShow: noGit }))).toBe(true);
+  });
+
+  it.each(["rm *.tmp", "cat .factory/config.yml", "ls .factory", "rm .factory/config.y*"])("allows `%s`", (command) => {
+    expect(handle(pre("Bash", { command }), { root, gitShow: noGit })).toEqual({});
   });
 });
 

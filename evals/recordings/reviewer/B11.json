@@ -1,0 +1,33 @@
+{
+  "work_item": "#19",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": [
+    "demo-app/src/lib/applications.ts",
+    "demo-app/src/app/page.tsx"
+  ],
+  "findings": [
+    {
+      "id": "R1",
+      "severity": "major",
+      "file": "demo-app/src/lib/applications.ts",
+      "line": 51,
+      "end_line": 53,
+      "category": "missing-test",
+      "message": "New `totalRequested` calculation (with an optional status filter) is shipped and shown on the home page without any test.",
+      "suggestion": "Add unit tests for the total with and without a status filter.",
+      "fingerprint_candidate": {
+        "category": "missing-test",
+        "detail": "New behaviour added without a test",
+        "area": "demo-app",
+        "paths": [
+          "demo-app/src/lib/applications.ts",
+          "demo-app/src/app/page.tsx"
+        ],
+        "source": "review",
+        "date": "2026-12-14"
+      }
+    }
+  ]
+}

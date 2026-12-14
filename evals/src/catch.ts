@@ -1,9 +1,10 @@
 // How a seeded bug gets caught (#19). Two layers, as in the PR loop (design §5):
 //  - checks: deterministic and free. Types and unit tests via the orchestrator's checks stage,
 //    plus the factory's write hooks (data guard, secret guard) on the text the bug adds.
-//  - review: the Lite model reviewer. Opt-in (EVAL_LIVE=1) because it spends tokens.
+//  - review: the Lite model reviewer. By default its recorded replies are replayed (free, #65);
+//    EVAL_LIVE=1 calls the model instead (spends tokens) and refreshes the recordings.
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   DEFAULT_CHECKS,
@@ -91,6 +92,20 @@ export const claudeCli: ModelRunner = ({ model, system, prompt, cwd }) =>
 
 const REPO = join(dirname(new URL(import.meta.url).pathname), "..", "..");
 
+/** Recorded reviewer replies, one per review bug and control: `<id>.json` (#65). */
+export const RECORDINGS_DIR = join(REPO, "evals", "recordings", "reviewer");
+
+export const recordingPath = (dir: string, id: string): string => join(dir, `${id}.json`);
+
+/** Replays the recorded reply for `id` as if the model had returned it. A missing recording is an error. */
+export function replayRunner(dir: string, id: string): ModelRunner {
+  return async () => {
+    const path = recordingPath(dir, id);
+    if (!existsSync(path)) throw new Error(`no recorded reviewer reply for ${id} at ${path}; record one with EVAL_LIVE=1`);
+    return readFileSync(path, "utf8");
+  };
+}
+
 function reviewerSystemPrompt(): string {
   const text = readFileSync(join(REPO, "plugins/factory-core/agents/reviewer.md"), "utf8");
   return text.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
@@ -132,6 +147,8 @@ export interface ReviewOutcome {
   /** A finding on a changed file used the bug's own category. */
   category_match: boolean;
   categories: string[];
+  /** The raw reply, when the reviewer ran (used to refresh recordings). */
+  reply?: string;
   /** Every finding the reviewer returned, when the reply parsed. */
   findings?: ReviewerFindings["findings"];
   error?: string;
@@ -212,6 +229,6 @@ export async function runReview(opts: {
     return { caught: false, caught_loose: false, category_match: false, categories: [], error: `reviewer did not run: ${(e as Error).message}` };
   }
   const parsed = parseReviewerOutput(reply, brief);
-  if (!parsed.ok) return { caught: false, caught_loose: false, category_match: false, categories: [], error: `invalid reviewer reply: ${parsed.errors.join("; ")}` };
-  return { ...judgeReview(parsed.value, opts.bug, opts.diff), findings: parsed.value.findings };
+  if (!parsed.ok) return { caught: false, caught_loose: false, category_match: false, categories: [], reply, error: `invalid reviewer reply: ${parsed.errors.join("; ")}` };
+  return { ...judgeReview(parsed.value, opts.bug, opts.diff), reply, findings: parsed.value.findings };
 }

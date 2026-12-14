@@ -1,0 +1,30 @@
+{
+  "work_item": "#19",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": [
+    "demo-app/src/lib/applications.ts"
+  ],
+  "findings": [
+    {
+      "id": "R1",
+      "severity": "major",
+      "file": "demo-app/src/lib/applications.ts",
+      "line": 36,
+      "category": "perf-regression",
+      "message": "`getApplication` re-clones and re-parses the whole fixture file on every lookup instead of using the parsed list built once at module load.",
+      "suggestion": "Search the already-parsed `applications` list.",
+      "fingerprint_candidate": {
+        "category": "perf-regression",
+        "detail": "Work repeated per call that could be done once",
+        "area": "demo-app",
+        "paths": [
+          "demo-app/src/lib/applications.ts"
+        ],
+        "source": "review",
+        "date": "2026-12-14"
+      }
+    }
+  ]
+}

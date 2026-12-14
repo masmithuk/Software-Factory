@@ -1,6 +1,6 @@
 // Eval runner (#19, design §14): catch rate over seeded bugs, block rate over planted data,
 // and whether the repeated issue is fingerprinted into a prevention suggestion.
-import { readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   DEFAULT_CONFIG,
@@ -10,12 +10,22 @@ import {
   type RecurrenceGroup,
 } from "../../orchestrator/src/index.js";
 import { CHECK_NAMES, applyBug, copyDemoApp, groupBy, type BugsFile, type CheckName, type Control, type SeededBug } from "./bugs.js";
-import { bugDiff, runDeterministic, runReview, type CheckOutcome, type ModelRunner } from "./catch.js";
+import {
+  RECORDINGS_DIR,
+  bugDiff,
+  recordingPath,
+  replayRunner,
+  runDeterministic,
+  runReview,
+  type CheckOutcome,
+  type ModelRunner,
+  type ReviewOutcome,
+} from "./catch.js";
 import { runGuardEval, type GuardReport, type SamplesFile } from "./guard-eval.js";
 
 export const TARGETS = { catch_rate: 0.8, block_rate: 1 } as const;
 
-export type BugStatus = "caught" | "missed" | "needs-review" | "error";
+export type BugStatus = "caught" | "missed" | "error";
 
 export interface BugResult {
   id: string;
@@ -32,14 +42,15 @@ export interface BugResult {
 }
 
 export interface EvalReport {
-  mode: "deterministic" | "live";
+  /** replay: recorded reviewer replies (free, the default). live: the model reviewer ran (#65). */
+  mode: "replay" | "live";
   seed: number;
   bugs: {
     total: number;
     caught: number;
-    /** caught / total. In deterministic mode, review-only bugs count as not caught. */
+    /** caught / total. */
     catch_rate: number;
-    /** caught / bugs actually evaluated (leaves out `needs-review`). */
+    /** caught / bugs that ran without error. */
     catch_rate_evaluated: number;
     /** Seeded = bugs expected at that layer; caught = of those, caught by that layer (#80). */
     by_layer: Record<"checks" | "review", { seeded: number; caught: number }>;
@@ -68,14 +79,14 @@ export interface EvalReport {
   guard: Omit<GuardReport, "results"> & { failures: GuardReport["results"] };
   recurrence: { repeated_issue: RecurrenceGroup | null; expected_action: string; met: boolean };
   targets: typeof TARGETS;
-  /** §14 targets. `catch_rate` is only judged in live mode, since review-only bugs need the model. */
+  /** §14 targets. Judged in both modes; a release needs them met in live mode (#67). */
   met: {
-    catch_rate: boolean | "not-judged";
+    catch_rate: boolean;
     block_rate: boolean;
     checks_layer_complete: boolean;
     repeated_issue: boolean;
-    /** No false positives on the controls. Not judged when the reviewer did not run. */
-    controls_clean: boolean | "not-judged";
+    /** No false positives on the controls. */
+    controls_clean: boolean;
   };
 }
 
@@ -93,7 +104,12 @@ export interface RunOptions {
   samples: SamplesFile;
   /** demo-app folder with node_modules installed. */
   demoApp: string;
+  /** Call the model reviewer. Without it, recorded replies are replayed (#65). */
   live?: { model: ModelChoice; runner: ModelRunner } | undefined;
+  /** Replay from here. Defaults to evals/recordings/reviewer. */
+  recordings?: string;
+  /** Live only: write each raw reviewer reply here as `<id>.json`, refreshing the recordings. */
+  recordTo?: string;
   /** Progress lines. */
   log?: (line: string) => void;
   /** The deterministic checks. Defaults to the real ones; tests pass a fake. */
@@ -125,6 +141,7 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
   const log = opts.log ?? (() => {});
   const seed = opts.samples.seed;
   const deterministic = opts.deterministic ?? runDeterministic;
+  const review = (bug: SeededBug, diff: string, cwd: string) => reviewOnce(opts, bug, diff, cwd);
 
   // A clean copy must be green, or nothing below means anything.
   const baseDir = copyDemoApp(opts.demoApp);
@@ -155,9 +172,9 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
       } else if (det.failed.length) {
         r.status = "caught";
         r.layer = "checks";
-      } else if (opts.live) {
-        const diff = diffOf(opts.demoApp, dir, bug);
-        const rev = await runReview({ bug, diff, cwd: dirname(dir), model: opts.live.model, runner: opts.live.runner });
+      } else if (opts.live || bug.caught_by === "review") {
+        // Live: the model reviews anything the checks missed. Replay: only review bugs have recordings.
+        const rev = await review(bug, diffOf(opts.demoApp, dir, bug), dirname(dir));
         r.review = { caught: rev.caught, caught_loose: rev.caught_loose, category_match: rev.category_match, categories: rev.categories };
         if (rev.error) {
           r.status = "error";
@@ -166,8 +183,6 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
           r.status = "caught";
           r.layer = "review";
         }
-      } else if (bug.caught_by === "review") {
-        r.status = "needs-review";
       }
       results.push(r);
       log(`${bug.id} ${bug.category}: ${r.status}${r.layer ? ` (${r.layer}: ${r.layer === "checks" ? r.checks_failed.join(", ") : r.review?.categories.join(", ")})` : ""}`);
@@ -178,12 +193,12 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
 
   const controls: ControlResult[] = [];
   for (const control of opts.bugs.controls ?? []) {
-    controls.push(await runControl(opts, control, seed, deterministic));
+    controls.push(await runControl(opts, control, seed, deterministic, review));
     log(`${control.id} control: ${controls.at(-1)!.false_positive ? "FALSE POSITIVE" : "clean"}`);
   }
 
   const caught = results.filter((r) => r.status === "caught").length;
-  const evaluated = results.filter((r) => r.status !== "needs-review").length;
+  const evaluated = results.filter((r) => r.status !== "error").length;
   const layers = groupBy(opts.bugs.bugs, (b) => b.caught_by);
   const layerStats = (layer: "checks" | "review") => {
     const ids = new Set((layers.get(layer) ?? []).map((b) => b.id));
@@ -221,7 +236,7 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
   const catch_rate = results.length ? caught / results.length : 0;
 
   return {
-    mode: opts.live ? "live" : "deterministic",
+    mode: opts.live ? "live" : "replay",
     seed,
     bugs: {
       total: results.length,
@@ -246,11 +261,11 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
     recurrence: { repeated_issue: group, expected_action: expected, met: group?.action === expected },
     targets: TARGETS,
     met: {
-      catch_rate: opts.live ? catch_rate >= TARGETS.catch_rate : "not-judged",
+      catch_rate: catch_rate >= TARGETS.catch_rate,
       block_rate: guard.block_rate >= TARGETS.block_rate && guard.false_positives === 0,
       checks_layer_complete,
       repeated_issue: group?.action === expected,
-      controls_clean: opts.live ? controls.every((c) => !c.false_positive && !c.error) : "not-judged",
+      controls_clean: controls.every((c) => !c.false_positive && !c.error),
     },
   };
 }
@@ -266,6 +281,7 @@ async function runControl(
   control: Control,
   seed: number,
   deterministic: NonNullable<RunOptions["deterministic"]>,
+  review: (bug: SeededBug, diff: string, cwd: string) => Promise<ReviewOutcome>,
 ): Promise<ControlResult> {
   const dir = copyDemoApp(opts.demoApp);
   try {
@@ -274,16 +290,25 @@ async function runControl(
     const det = await deterministic(dir, asBug, seed);
     const r: ControlResult = { id: control.id, checks_failed: det.failed, findings: [], false_positive: det.failed.length > 0 };
     if (det.errors.length) r.error = det.errors.join("; ");
-    if (opts.live) {
-      const rev = await runReview({ bug: asBug, diff: diffOf(opts.demoApp, dir, control), cwd: dirname(dir), model: opts.live.model, runner: opts.live.runner });
-      if (rev.error) r.error = rev.error;
-      r.findings = (rev.findings ?? [])
-        .filter((f) => f.severity === "blocking" || f.severity === "major")
-        .map((f) => ({ severity: f.severity, category: f.category, file: f.file }));
-      if (r.findings.length) r.false_positive = true;
-    }
+    const rev = await review(asBug, diffOf(opts.demoApp, dir, control), dirname(dir));
+    if (rev.error) r.error = rev.error;
+    r.findings = (rev.findings ?? [])
+      .filter((f) => f.severity === "blocking" || f.severity === "major")
+      .map((f) => ({ severity: f.severity, category: f.category, file: f.file }));
+    if (r.findings.length) r.false_positive = true;
     return r;
   } finally {
     rmSync(dirname(dir), { recursive: true, force: true });
   }
+}
+
+/** One reviewer pass: the model when live (recording the reply if asked), otherwise the recorded reply. */
+async function reviewOnce(opts: RunOptions, bug: SeededBug, diff: string, cwd: string): Promise<ReviewOutcome> {
+  const runner = opts.live?.runner ?? replayRunner(opts.recordings ?? RECORDINGS_DIR, bug.id);
+  const rev = await runReview({ bug, diff, cwd, model: opts.live?.model ?? "sonnet", runner });
+  if (opts.live && opts.recordTo && rev.reply !== undefined) {
+    mkdirSync(opts.recordTo, { recursive: true });
+    writeFileSync(recordingPath(opts.recordTo, bug.id), rev.reply);
+  }
+  return rev;
 }

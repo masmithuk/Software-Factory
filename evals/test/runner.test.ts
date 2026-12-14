@@ -84,7 +84,9 @@ describe("catch attribution (#80)", () => {
     const report = await runEvals(base({ deterministic: fakeChecks({ B04: ["types"] }) }));
     const b04 = report.bugs.results.find((r) => r.id === "B04")!;
     expect(b04).toMatchObject({ status: "caught", layer: "checks", checks_failed: ["types"] });
-    expect(report.bugs.by_layer.review.caught).toBe(0);
+    expect(b04.review).toBeUndefined();
+    const reviewBugs = file.bugs.filter((b) => b.caught_by === "review").length;
+    expect(report.bugs.by_layer.review).toEqual({ seeded: reviewBugs, caught: reviewBugs - 1 });
     expect(report.bugs.by_catcher.types.unexpected).toBe(1);
   });
 

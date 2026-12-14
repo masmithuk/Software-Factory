@@ -1,0 +1,30 @@
+{
+  "work_item": "#19",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": [
+    "demo-app/test/api.test.ts"
+  ],
+  "findings": [
+    {
+      "id": "R1",
+      "severity": "major",
+      "file": "demo-app/test/api.test.ts",
+      "line": 23,
+      "category": "weak-test",
+      "message": "The detail API test now only asserts the status is under 500; it no longer checks for 200 or that the body is the matching application.",
+      "suggestion": "Restore `toBe(200)` and the body equality check.",
+      "fingerprint_candidate": {
+        "category": "weak-test",
+        "detail": "Test assertion too loose to catch regressions",
+        "area": "demo-app",
+        "paths": [
+          "demo-app/test/api.test.ts"
+        ],
+        "source": "review",
+        "date": "2026-12-14"
+      }
+    }
+  ]
+}

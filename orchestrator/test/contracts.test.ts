@@ -94,7 +94,7 @@ const usage: UsageEntry = {
   timestamp: "2026-12-11T11:30:00Z",
   work_item: "#4",
   stage: "build",
-  task: "write contracts",
+  task: "write-contracts",
   model: "opus",
   tokens: { input: 1000, output: 200, cache_read: 500 },
   context_loaded: ["docs/INDEX.md", "docs/design.md#5"],
@@ -252,5 +252,36 @@ describe("contracts", () => {
       expect(b.errors[0]).toMatch(/^line 2: not valid JSON/);
       expect(b.errors[1]).toMatch(/^line 3: \/model/);
     }
+  });
+});
+
+// #75: usage entries hold numbers and ids only. Free text in `task`, `model` or
+// `context_loaded` must not validate. The pasted text below is synthetic.
+describe("usage-entry holds numbers and ids only (#75)", () => {
+  const PASTED = "Synthetic Person, 1 Example Road, called about order 12345 and said the delivery was late";
+
+  it("rejects free text in task (what `usage record --name` fills)", () => {
+    expect(validate("usage-entry", { ...usage, task: PASTED }).ok).toBe(false);
+    expect(validate("usage-entry", { ...usage, task: "x".repeat(65) }).ok).toBe(false);
+  });
+
+  it("rejects free text in model", () => {
+    expect(validate("usage-entry", { ...usage, model: PASTED }).ok).toBe(false);
+    expect(validate("usage-entry", { ...usage, model: "gpt anything" }).ok).toBe(false);
+  });
+
+  it("rejects free text in context_loaded", () => {
+    expect(validate("usage-entry", { ...usage, context_loaded: [PASTED] }).ok).toBe(false);
+    expect(validate("usage-entry", { ...usage, context_loaded: ["/etc/passwd"] }).ok).toBe(false);
+  });
+
+  it("still accepts the ids the factory writes", () => {
+    for (const task of ["session", "reviewer", "subagent", "build", "write-contracts", "fix_round.2"]) {
+      expect(validate("usage-entry", { ...usage, task }).ok, task).toBe(true);
+    }
+    for (const model of ["haiku", "sonnet", "opus", "claude-sonnet-5-5", "claude-opus-4-5-20251101", "unknown", "none"]) {
+      expect(validate("usage-entry", { ...usage, model }).ok, model).toBe(true);
+    }
+    expect(validate("usage-entry", { ...usage, context_loaded: ["docs/INDEX.md", "docs/design.md#11", "docs/design.md#11-cost-control"] }).ok).toBe(true);
   });
 });

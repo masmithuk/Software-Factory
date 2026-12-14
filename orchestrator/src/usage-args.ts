@@ -16,7 +16,7 @@ const REQUIRED = ["task", "stage", "model", "input", "output", "outcome"] as con
 /**
  * Parse `record` arguments (without the subcommand) into a usage entry.
  * `--task` is the work-item id the cap counts against; `--name` fills the entry's
- * free-text `task` field and defaults to the stage. The result is not yet checked
+ * `task` id (a short slug; the contract rejects free text, #75) and defaults to the stage. The result is not yet checked
  * against the contract: `recordUsage` does that, so the CLI and library share one check.
  */
 export function parseRecordArgs(argv: readonly string[], now: Date = new Date()): ParsedRecord {

@@ -103,7 +103,7 @@ describe("recordUsage", () => {
   it("counts every run of the work item, not just the last", async () => {
     await recordUsage(file, run(), cfg(2500));
     await recordUsage(file, run({ work_item: "#17" }), cfg(2500));
-    const second = await recordUsage(file, run({ stage: "fix", task: "fix round 1" }), cfg(2500));
+    const second = await recordUsage(file, run({ stage: "fix", task: "fix-round-1" }), cfg(2500));
     expect(second.total_tokens).toBe(2000);
     expect(second.event).toBeUndefined();
     const third = await recordUsage(file, run({ stage: "review", task: "re-review" }), cfg(2500));

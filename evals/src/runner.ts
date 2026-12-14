@@ -312,3 +312,26 @@ async function reviewOnce(opts: RunOptions, bug: SeededBug, diff: string, cwd: s
   }
   return rev;
 }
+
+/**
+ * Release gate (#67, design §13): problems that stop a release. Empty means releasable.
+ * Needs a live run in which the model reviewed every review bug, and every §14 target met.
+ */
+export function releaseGate(report: EvalReport, bugs: BugsFile): string[] {
+  const problems: string[] = [];
+  if (report.mode !== "live") problems.push(`mode is ${report.mode}: not a live run (run \`npm run eval:release -w evals\`)`);
+  for (const b of bugs.bugs.filter((x) => x.caught_by === "review")) {
+    const r = report.bugs.results.find((x) => x.id === b.id);
+    if (!r) problems.push(`${b.id}: no result`);
+    else if (r.status === "error") problems.push(`${b.id}: ${r.error ?? "error"}`);
+    else if (!r.review && r.layer !== "checks") problems.push(`${b.id}: the model reviewer did not run on it`);
+  }
+  for (const r of report.bugs.results) {
+    if (r.status === "error" && !problems.some((p) => p.startsWith(`${r.id}:`))) problems.push(`${r.id}: ${r.error ?? "error"}`);
+  }
+  if (!report.met.catch_rate) problems.push(`catch_rate ${report.bugs.catch_rate} is under the ${TARGETS.catch_rate} target`);
+  for (const k of ["block_rate", "checks_layer_complete", "repeated_issue", "controls_clean"] as const) {
+    if (!report.met[k]) problems.push(`${k} not met`);
+  }
+  return problems;
+}

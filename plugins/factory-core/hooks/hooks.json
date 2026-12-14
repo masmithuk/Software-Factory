@@ -1,5 +1,5 @@
 {
-  "description": "factory-core safety hooks. Live-data guard (#5): design §8, ADR 0004. Core safety (#6): secrets, protected paths, git safety, tests-must-run; ADR 0011, 0012. Usage recorder (#52): Stop/SubagentStop, fails open (ADR 0012).",
+  "description": "factory-core safety hooks. Live-data guard (#5): design §8, ADR 0004. Core safety (#6): secrets, protected paths, git safety, tests-must-run; ADR 0011, 0012. Cost cap before every subagent dispatch (#116): fails closed. Usage recorder (#52): Stop/SubagentStop, fails open (ADR 0012).",
   "hooks": {
     "PreToolUse": [
       {
@@ -33,6 +33,16 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/git-safety.js\" || exit 2",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Task|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/cost-cap.js\" || exit 2",
             "timeout": 30
           }
         ]

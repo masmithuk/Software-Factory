@@ -16,6 +16,8 @@ import {
   type WorkItemId,
 } from "./contracts.js";
 import type { ModelChoice } from "./config.js";
+import type { WorkEvent } from "./state.js";
+import type { CapGuard } from "./usage.js";
 
 export const FINGERPRINTS_PATH = "knowledge/fingerprints.jsonl";
 
@@ -44,7 +46,7 @@ export type ClassifierRunner = (call: { model: ModelChoice; prompt: string }) =>
 
 export type ClassifyOutcome =
   | { ok: true; fingerprints: Fingerprint[]; proposals: CategoryProposal[] }
-  | { ok: false; errors: string[] };
+  | { ok: false; errors: string[]; /** Set when the cost cap refused the call: send it to the orchestrator. */ event?: WorkEvent };
 
 function clip(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -104,13 +106,25 @@ function checkCoverage(req: ClassifyRequest, out: ClassifierResult): string[] {
   return errors;
 }
 
-/** Run the classifier and turn its validated output into fingerprints. */
+/**
+ * Run the classifier and turn its validated output into fingerprints.
+ * `guard` is the pre-call cost-cap check (#116, design §11). It is required so no caller can
+ * skip it: over the cap, or with an unreadable log, the model is not called and the
+ * outcome carries the cost-cap event for the orchestrator.
+ */
 export async function classifyFailures(
   req: ClassifyRequest,
   run: ClassifierRunner,
+  guard: CapGuard,
   model: ModelChoice = "haiku",
 ): Promise<ClassifyOutcome> {
   if (req.failures.length === 0) return { ok: true, fingerprints: [], proposals: [] };
+
+  const cap = await guard(req.work_item);
+  if (!cap.ok) {
+    const detail = cap.event.type === "guard_tripped" ? cap.event.detail : "cost cap reached";
+    return { ok: false, errors: [`classifier not run: ${detail}`], event: cap.event };
+  }
 
   let raw: unknown;
   try {

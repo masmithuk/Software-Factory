@@ -94,6 +94,14 @@ export async function assertUnderCap(repoRoot: string, id: WorkItemId, config: F
   return event ? { ok: false, total, cap, event } : { ok: true, total, cap };
 }
 
+/** A pre-call cap check bound to one repo and config (#116). Pass it to code that calls a model. */
+export type CapGuard = (id: WorkItemId) => Promise<CapCheck>;
+
+/** `assertUnderCap` for `repoRoot` and `config`, as a `CapGuard`. */
+export function capGuard(repoRoot: string, config: FactoryConfig): CapGuard {
+  return (id) => assertUnderCap(repoRoot, id, config);
+}
+
 export interface RecordResult {
   /** The line written. Its outcome is `cap-hit` if this run reached the cap and would otherwise be `ok`. */
   entry: UsageEntry;

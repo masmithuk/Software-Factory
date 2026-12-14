@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { changeRisk, requiredChecks } from "./gate-helpers.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { Finding, Fingerprint, FixerResult, PreventionRecord, ReviewerFindings } from "../src/contracts.js";
 import {
@@ -14,6 +15,7 @@ import {
   MAX_HINT_FIXES,
   buildFixBrief,
   findKnownFixes,
+  gitChangedFiles,
   parseFixerOutput,
   renderFixPrompt,
   reopenedGroups,
@@ -251,15 +253,17 @@ describe("gate after a fix round", () => {
     files_reviewed: ["demo-app/src/new.ts"],
     findings: [finding()],
   };
-  const pass = { work_item: W, revision: "1234567", checks: [{ name: "vitest", kind: "unit-tests", status: "pass" }] };
+  const pass = requiredChecks(W, [], "1234567");
   const toFixing = () =>
     [
       { type: "intake_checked", has_acceptance_criteria: true },
       { type: "plan_ready" },
-      { type: "build_done" },
+      { type: "build_done", revision: "1234567" },
       { type: "checks_done", results: pass },
-      { type: "review_done", findings },
+      { type: "review_done", findings, risk: changeRisk(W, ["demo-app/src/new.ts"]) },
     ].reduce((item, e) => apply(item, e as WorkEvent), newWorkItem(W));
+  // The brief offered fp() (fix_ref aaaaaaa) as an exact known fix for R1.
+  const brief = buildFixBrief({ work_item: W, round: 1, findings: [finding()] }, { fingerprints: [fp()] });
 
   it("goes back through checks, records the re-review scope and the known fix", () => {
     const fixing = toFixing();
@@ -268,11 +272,11 @@ describe("gate after a fix round", () => {
       work_item: W,
       model: "sonnet",
       round: 1,
-      revision: "1234567",
+      revision: "89abcde",
       outcomes: [{ finding_id: "R1", status: "fixed", known_fix_ref: "aaaaaaa", known_fix_match: "exact" }],
       changed_files: ["demo-app/src/new.ts", "demo-app/test/new.test.ts", "demo-app/src/new.ts"],
     };
-    const after = apply(fixing, { type: "fix_done", result });
+    const after = apply(fixing, { type: "fix_done", result, brief, changed_files: ["demo-app/src/new.ts", "demo-app/test/new.test.ts"] });
     expect(after.state).toBe("checks");
     expect(after.rereview_files).toEqual(["demo-app/src/new.ts", "demo-app/test/new.test.ts"]);
     expect(after.history.at(-1)?.note).toBe("known fix(es): R1=aaaaaaa (exact)");
@@ -280,7 +284,7 @@ describe("gate after a fix round", () => {
 
   it("clears the scope when the fixer result is unclear, so the next review is full", () => {
     const fixing = { ...toFixing(), rereview_files: ["stale.ts"] };
-    const bad = { type: "fix_done", result: { nonsense: true } } as const;
+    const bad: WorkEvent = { type: "fix_done", result: { nonsense: true }, brief, changed_files: [] };
     // Default: an unclear result escalates to a human.
     expect(apply(fixing, bad).blocked?.reason).toBe("ambiguous-result");
     // Escalation off: treated as a failure and sent back through checks, with a full review next.
@@ -388,9 +392,9 @@ describe("seeded known issue is fixed using the stored fix", () => {
     let item = [
       { type: "intake_checked", has_acceptance_criteria: true },
       { type: "plan_ready" },
-      { type: "build_done" },
-      { type: "checks_done", results: { work_item: W, revision: git("rev-parse", "--short", "HEAD"), checks: [{ name: "vitest", kind: "unit-tests", status: "pass" }] } },
-      { type: "review_done", findings: review },
+      { type: "build_done", revision: git("rev-parse", "--short", "HEAD") },
+      { type: "checks_done", results: requiredChecks(W, [], git("rev-parse", "--short", "HEAD")) },
+      { type: "review_done", findings: review, risk: changeRisk(W, git("diff", "--name-only", "main...HEAD").split("\n"), "medium") },
     ].reduce((acc, e) => apply(acc, e as WorkEvent), newWorkItem(W));
     expect(item.state).toBe("fixing");
 
@@ -409,14 +413,20 @@ describe("seeded known issue is fixed using the stored fix", () => {
     const parsed = parseFixerOutput(reply, brief);
     expect(parsed).toMatchObject({ ok: true });
 
-    // Gate: back through checks (no skipping), scope recorded for re-review.
-    item = apply(item, { type: "fix_done", result: JSON.parse(reply) });
+    // Gate: back through checks (no skipping), scope recorded for re-review from git, not the reply (#79).
+    const before = git("rev-parse", "HEAD~1");
+    item = apply(item, {
+      type: "fix_done",
+      result: JSON.parse(reply),
+      brief,
+      changed_files: await gitChangedFiles(repo, before, git("rev-parse", "HEAD")),
+    });
     expect(item.state).toBe("checks");
     expect(item.rereview_files).toEqual(["demo-app/src/checkout.ts", "demo-app/src/labels.ts"]);
     expect(item.history.at(-1)?.note).toBe(`known fix(es): R1=${stored} (exact), R2=a1a2a3a (hint)`);
     item = apply(item, {
       type: "checks_done",
-      results: { work_item: W, revision: git("rev-parse", "--short", "HEAD"), checks: [{ name: "vitest", kind: "unit-tests", status: "pass" }] },
+      results: requiredChecks(W, [], git("rev-parse", "--short", "HEAD")),
     });
     expect(item.state).toBe("review");
 

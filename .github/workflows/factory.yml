@@ -1,7 +1,8 @@
 # Software Factory — Lite CI (#20, design §3, §5, §11).
 #
 #   checks  Every PR. Deterministic checks (lint, types, tests, build, SAST, secret scan, audit, a11y)
-#           from .factory/config.yml in APP_DIR. Free: no model calls.
+#           set by .factory/config.yml in APP_DIR on the PR's base branch, never the PR's own copy.
+#           Free: no model calls.
 #   review  Only when someone adds the `factory:review` label. One reviewer agent reviews the PR diff
 #           against the tier checklist, posts its findings as a PR comment, then the label is removed,
 #           so each label = one review (tokens are spent only on request). Re-add it to review again.
@@ -55,6 +56,23 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
+      # The PR under test must not decide its own checks (#66): settings come from the base branch.
+      - name: Get the base branch's factory config
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .factory-base
+          sparse-checkout: ${{ env.APP_DIR }}/.factory/config.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Keep the base config outside the app
+        run: |
+          src=".factory-base/${APP_DIR}/.factory/config.yml"
+          # No config on the base branch: an empty file gives the defaults.
+          if [ -f "$src" ]; then cp "$src" "$RUNNER_TEMP/base-config.yml"; else : > "$RUNNER_TEMP/base-config.yml"; fi
+          rm -rf .factory-base
+
       - name: Get the factory
         if: env.FACTORY_REPO != github.repository
         uses: actions/checkout@v4
@@ -104,7 +122,7 @@ jobs:
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
           set +e
-          node "$bin/checks.js" --work-item "$item" --revision "$HEAD_SHA" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/checks.json"
+          node "$bin/checks.js" --work-item "$item" --revision "$HEAD_SHA" --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/checks.json"
           code=$?
           set -e
           {

@@ -1,7 +1,9 @@
 // All fixture data is synthetic. No live data.
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type FactoryConfig } from "../src/config.js";
+import { CHECK_KINDS } from "../src/checks.js";
 import type { CheckResults, Finding, FixerResult, ReviewerFindings, RiskResult } from "../src/contracts.js";
+import { buildFixBrief } from "../src/fix.js";
 import {
   DATA_GUARD_WARNING,
   STATES,
@@ -31,10 +33,16 @@ function at(state: WorkState, extra: Partial<WorkItem> = {}): WorkItem {
   return { ...newWorkItem(ID), state, ...extra };
 }
 
+const REV = "abc1234";
+
+/** The required stage checks, all passing, then one `other` check per status given. */
 const checks = (...statuses: ("pass" | "fail" | "error" | "skipped")[]): CheckResults => ({
   work_item: ID,
-  revision: "abc1234",
-  checks: statuses.map((status, i) => ({ name: `check-${i}`, kind: "other", status })),
+  revision: REV,
+  checks: [
+    ...CHECK_KINDS.filter((k) => k !== "a11y").map((kind) => ({ name: kind, kind, status: "pass" as const })),
+    ...statuses.map((status, i) => ({ name: `check-${i}`, kind: "other" as const, status })),
+  ],
 });
 
 const finding = (id: string, severity: Finding["severity"], detail = "unchecked optional access"): Finding => ({
@@ -64,11 +72,21 @@ const review = (findings: Finding[], extra: Partial<ReviewerFindings> = {}): Rev
   ...extra,
 });
 
+// Same revision as the build, to keep the helpers short; revision binding is tested in gate-findings.test.ts.
 const fix = (round: number): FixerResult => ({
   work_item: ID,
   model: "sonnet",
   round,
+  revision: REV,
   outcomes: [{ finding_id: "F1", status: "fixed" }],
+  changed_files: ["orchestrator/src/example.ts"],
+});
+
+/** fix_done with the brief for round `briefRound` and git agreeing with the fixer. */
+const fixDone = (result: unknown, briefRound = (result as FixerResult).round ?? 1): WorkEvent => ({
+  type: "fix_done",
+  result,
+  brief: buildFixBrief({ work_item: ID, round: briefRound, findings: [finding("F1", "blocking")] }, { fingerprints: [] }),
   changed_files: ["orchestrator/src/example.ts"],
 });
 
@@ -77,7 +95,10 @@ const risk = (tier: RiskResult["tier"]): RiskResult => ({
   tier,
   base_tier: tier,
   reasons: [{ kind: "path-rule", detail: "synthetic path rule" }],
+  files: ["orchestrator/src/example.ts"],
 });
+/** Computed risk for the change under review (#70): low, so reviews decide the tier in these tests. */
+const CHANGE_RISK = risk("low");
 
 describe("transition table", () => {
   it("covers every state", () => {
@@ -108,9 +129,9 @@ describe("happy path", () => {
     let item = newWorkItem(ID);
     item = apply(item, { type: "intake_checked", has_acceptance_criteria: true });
     item = apply(item, { type: "plan_ready", risk: risk("low") });
-    item = apply(item, { type: "build_done" });
+    item = apply(item, { type: "build_done", revision: REV });
     item = apply(item, { type: "checks_done", results: checks("pass", "skipped") });
-    item = apply(item, { type: "review_done", findings: review([finding("F1", "minor"), finding("F2", "major")]) });
+    item = apply(item, { type: "review_done", risk: CHANGE_RISK, findings: review([finding("F1", "minor"), finding("F2", "major")]) });
     expect(item.state).toBe("ready");
     item = apply(item, { type: "merged" });
     expect(item.state).toBe("merged");
@@ -129,7 +150,7 @@ describe("happy path", () => {
 
 describe("rejected events", () => {
   it("an event out of order is rejected and changes nothing", () => {
-    const r = transition(newWorkItem(ID), { type: "build_done" }, cfg(), NOW);
+    const r = transition(newWorkItem(ID), { type: "build_done", revision: REV }, cfg(), NOW);
     expect(r).toEqual({ ok: false, error: "event build_done not allowed in state intake" });
   });
 
@@ -160,7 +181,7 @@ describe("gate: checks", () => {
 
   it("fixing returns to checks, then to review once green", () => {
     let item = at("fixing", { fix_rounds: 1 });
-    item = apply(item, { type: "fix_done", result: fix(1) });
+    item = apply(item, fixDone(fix(1)));
     expect(item.state).toBe("checks");
     item = apply(item, { type: "checks_done", results: checks("pass") });
     expect(item.state).toBe("review");
@@ -169,14 +190,14 @@ describe("gate: checks", () => {
 
 describe("gate: review", () => {
   it("blocking findings start a fix round and are remembered", () => {
-    const item = apply(at("review"), { type: "review_done", findings: review([finding("F1", "blocking")]) });
+    const item = apply(at("review"), { type: "review_done", risk: CHANGE_RISK, findings: review([finding("F1", "blocking")]) });
     expect(item).toMatchObject({ state: "fixing", fix_rounds: 1 });
     expect(item.seen_fingerprints).toEqual(["null-handling|orchestrator|unchecked optional access"]);
   });
 
   it("major/minor/info findings alone do not block (§5.8: no blocking findings → ready)", () => {
     const item = apply(at("review"), {
-      type: "review_done",
+      type: "review_done", risk: CHANGE_RISK,
       findings: review([finding("F1", "major"), finding("F2", "minor"), finding("F3", "info")]),
     });
     expect(item.state).toBe("ready");
@@ -189,7 +210,7 @@ describe("fix-round cap", () => {
     for (let round = 1; round <= 3; round++) {
       item = apply(item, { type: "checks_done", results: checks("fail") });
       expect(item).toMatchObject({ state: "fixing", fix_rounds: round });
-      item = apply(item, { type: "fix_done", result: fix(round) });
+      item = apply(item, fixDone(fix(round)));
     }
     item = apply(item, { type: "checks_done", results: checks("fail") });
     expect(item.state).toBe("blocked");
@@ -199,18 +220,18 @@ describe("fix-round cap", () => {
 
   it("respects a configured cap, and counts review-driven rounds too", () => {
     const config = cfg({ max_fix_rounds: 1, on_repeat_fingerprint: false });
-    let item = apply(at("review"), { type: "review_done", findings: review([finding("F1", "blocking")]) }, config);
+    let item = apply(at("review"), { type: "review_done", risk: CHANGE_RISK, findings: review([finding("F1", "blocking")]) }, config);
     expect(item.fix_rounds).toBe(1);
-    item = apply(item, { type: "fix_done", result: fix(1) }, config);
+    item = apply(item, fixDone(fix(1)), config);
     item = apply(item, { type: "checks_done", results: checks("pass") }, config);
-    item = apply(item, { type: "review_done", findings: review([finding("F2", "blocking", "other")]) }, config);
+    item = apply(item, { type: "review_done", risk: CHANGE_RISK, findings: review([finding("F2", "blocking", "other")]) }, config);
     expect(item.blocked?.reason).toBe("fix-round-cap");
   });
 
   it("a green run after fixes still reaches ready", () => {
     let item = at("checks", { fix_rounds: 3 });
     item = apply(item, { type: "checks_done", results: checks("pass") });
-    item = apply(item, { type: "review_done", findings: review([]) });
+    item = apply(item, { type: "review_done", risk: CHANGE_RISK, findings: review([]) });
     expect(item.state).toBe("ready");
   });
 });
@@ -224,7 +245,7 @@ describe("blocked: escalation triggers (§7)", () => {
   it("same fingerprint recurring within one PR", () => {
     const seen = ["null-handling|orchestrator|unchecked optional access"];
     const item = apply(at("review", { fix_rounds: 1, seen_fingerprints: seen }), {
-      type: "review_done",
+      type: "review_done", risk: CHANGE_RISK,
       findings: review([finding("F9", "blocking")]),
     });
     expect(item.blocked?.reason).toBe("repeat-fingerprint");
@@ -234,7 +255,7 @@ describe("blocked: escalation triggers (§7)", () => {
     const seen = ["null-handling|orchestrator|unchecked optional access"];
     const item = apply(
       at("review", { fix_rounds: 1, seen_fingerprints: seen }),
-      { type: "review_done", findings: review([finding("F9", "blocking")]) },
+      { type: "review_done", risk: CHANGE_RISK, findings: review([finding("F9", "blocking")]) },
       cfg({ on_repeat_fingerprint: false }),
     );
     expect(item.blocked).toMatchObject({ reason: "repeat-fingerprint", notify: false });
@@ -274,7 +295,7 @@ describe("blocked: escalation triggers (§7)", () => {
   });
 
   it("output that breaks the contract is ambiguous", () => {
-    const item = apply(at("review"), { type: "review_done", findings: { findings: "looks fine to me" } });
+    const item = apply(at("review"), { type: "review_done", risk: CHANGE_RISK, findings: { findings: "looks fine to me" } });
     expect(item.blocked?.reason).toBe("ambiguous-result");
   });
 
@@ -283,8 +304,8 @@ describe("blocked: escalation triggers (§7)", () => {
     const cases: [WorkItem, WorkEvent][] = [
       [at("planned"), { type: "plan_ready", risk: { ...risk("low"), work_item: wrong }, human_approved: true }],
       [at("checks"), { type: "checks_done", results: { ...checks("pass"), work_item: wrong } }],
-      [at("review"), { type: "review_done", findings: { ...review([]), work_item: wrong } }],
-      [at("fixing", { fix_rounds: 1 }), { type: "fix_done", result: { ...fix(1), work_item: wrong } }],
+      [at("review"), { type: "review_done", risk: CHANGE_RISK, findings: { ...review([]), work_item: wrong } }],
+      [at("fixing", { fix_rounds: 1 }), fixDone({ ...fix(1), work_item: wrong })],
     ];
     it.each(cases)("is a security event, never ambiguous, whatever the config (%#)", (item, event) => {
       for (const on_ambiguous_result of [true, false]) {
@@ -297,7 +318,7 @@ describe("blocked: escalation triggers (§7)", () => {
   });
 
   it("a fixer reporting the wrong round is ambiguous", () => {
-    const item = apply(at("fixing", { fix_rounds: 1 }), { type: "fix_done", result: fix(2) });
+    const item = apply(at("fixing", { fix_rounds: 1 }), fixDone(fix(2), 1));
     expect(item.blocked?.reason).toBe("ambiguous-result");
   });
 
@@ -312,27 +333,27 @@ describe("blocked: escalation triggers (§7)", () => {
   it("malformed output never counts as a pass", () => {
     const config = cfg({ on_ambiguous_result: false });
     expect(apply(at("checks"), { type: "checks_done", results: { checks: "green" } }, config).state).toBe("fixing");
-    expect(apply(at("review"), { type: "review_done", findings: { findings: [] } }, config).state).toBe("fixing");
+    expect(apply(at("review"), { type: "review_done", risk: CHANGE_RISK, findings: { findings: [] } }, config).state).toBe("fixing");
     // A malformed fix report sends the item back through checks; it is not trusted.
-    expect(apply(at("fixing", { fix_rounds: 1 }), { type: "fix_done", result: "done" }, config).state).toBe("checks");
+    expect(apply(at("fixing", { fix_rounds: 1 }), fixDone("done", 1), config).state).toBe("checks");
   });
 
   it("Lite: high-risk change goes to the human after its first review", () => {
-    const item = apply(at("review"), { type: "review_done", findings: review([], { suggest_raise_tier: "high" }) });
+    const item = apply(at("review"), { type: "review_done", risk: CHANGE_RISK, findings: review([], { suggest_raise_tier: "high" }) });
     expect(item).toMatchObject({ state: "blocked", risk_tier: "high" });
     expect(item.blocked?.reason).toBe("high-risk");
   });
 
   it("high-risk handoff is Lite-only; high_risk_to_human only controls the issue", () => {
     const high = review([], { risk_tier: "high" });
-    expect(apply(at("review"), { type: "review_done", findings: high }, cfg({}, "enterprise")).state).toBe("ready");
-    const quiet = apply(at("review"), { type: "review_done", findings: high }, cfg({ high_risk_to_human: false }));
+    expect(apply(at("review"), { type: "review_done", risk: CHANGE_RISK, findings: high }, cfg({}, "enterprise")).state).toBe("ready");
+    const quiet = apply(at("review"), { type: "review_done", risk: CHANGE_RISK, findings: high }, cfg({ high_risk_to_human: false }));
     expect(quiet.blocked).toMatchObject({ reason: "high-risk", notify: false });
   });
 
   it("tier never drops: a low-tier review keeps an earlier high tier", () => {
     const item = apply(at("review", { risk_tier: "high" }), {
-      type: "review_done",
+      type: "review_done", risk: CHANGE_RISK,
       findings: review([], { risk_tier: "low" }),
     }, cfg({ high_risk_to_human: false }));
     expect(item.risk_tier).toBe("high");

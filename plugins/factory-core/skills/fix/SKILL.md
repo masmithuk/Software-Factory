@@ -20,11 +20,14 @@ A known fix saves tokens. It never skips anything: the item still goes back thro
    - **hint:** same category, another area. Only when there is no exact match, and a guide only.
    - Skipped: fixes later reverted, and any group whose prevention was reopened by a recurrence.
 5. **Brief the `fixer` subagent** with that prompt and nothing else.
-6. **Check the reply.** `parseFixerOutput(reply, brief)` rejects a reply that breaks the contract, names the wrong work item or round, misses a finding, or cites a known fix it wasn't offered. If it is rejected, pass it on anyway. The orchestrator's gate decides what an unclear result means (ADR 0002).
-7. **Hand over the result.** Pass the reply unchanged to the orchestrator as a `fix_done` event.
+6. **Check the reply.** `parseFixerOutput(reply, brief)` rejects a reply that breaks the contract, names the wrong work item or round, misses a finding, or cites a known fix it wasn't offered. If it is rejected, pass it on anyway: the gate runs the same checks and stops the item (#68).
+7. **Get what really changed.** Before the fixer runs, note the revision (`git rev-parse HEAD`). Afterwards run `gitChangedFiles(repo, <that revision>, <reply.revision>)` from `orchestrator/src/fix.ts`. If the reply has no `revision`, the list is `[]` (#79).
+8. **Hand over the result.** Pass the reply unchanged to the orchestrator as a `fix_done` event, with the `brief` from step 4 and the git list from step 7 as `changed_files`.
 
 ## What happens next (not your job)
-- The gate moves the item `fixing → checks` and records `changed_files` as `rereview_files`.
+- If the commit changed files the fixer didn't report (or the other way round), the item stops as a security event (#79).
+- If any blocking finding from the last review is `disputed`, `deferred` or `skipped`, the item stops for a human (#78).
+- Otherwise the gate moves the item `fixing → checks`, expects checks for the pushed revision (#74), and adds the git list plus the files of open blocking findings to `rereview_files`.
 - After checks pass, the review skill reviews only `rereviewDiff(diff, rereview_files)`. That falls back to the full diff when nothing was recorded.
 - `known_fix_ref` and `known_fix_match` stay in the fixer result and the work-item history for provenance.
 

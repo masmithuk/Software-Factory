@@ -3,6 +3,8 @@
 // fixture, not copied here.
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { buildFixBrief } from "../src/fix.js";
+import { REV, changeRisk, requiredChecks } from "./gate-helpers.js";
 import { DEFAULT_CONFIG, type FactoryConfig } from "../src/config.js";
 import type { CheckResults, Finding, ReviewerFindings } from "../src/contracts.js";
 import {
@@ -34,11 +36,8 @@ function run(events: WorkEvent[], config = cfg(), start: WorkState = "checks", e
   return events.reduce((item, e) => apply(item, e, config), { ...newWorkItem(ID), state: start, ...extra } as WorkItem);
 }
 
-const checks = (...statuses: ("pass" | "fail" | "error")[]): CheckResults => ({
-  work_item: ID,
-  revision: "abc1234",
-  checks: statuses.map((status, i) => ({ name: `check-${i}`, kind: "other", status })),
-});
+const checks = (...statuses: ("pass" | "fail" | "error")[]): CheckResults =>
+  requiredChecks(ID, statuses.map((status, i) => ({ name: `check-${i}`, kind: "other", status })));
 
 const blocking: Finding = {
   id: "F1",
@@ -69,8 +68,11 @@ const review = (findings: Finding[], extra: Partial<ReviewerFindings> = {}): Rev
 
 const fixDone = (round: number): WorkEvent => ({
   type: "fix_done",
-  result: { work_item: ID, model: "sonnet", round, outcomes: [{ finding_id: "F1", status: "fixed" }], changed_files: ["orchestrator/src/example.ts"] },
+  result: { work_item: ID, model: "sonnet", round, revision: REV, outcomes: [{ finding_id: "F1", status: "fixed" }], changed_files: ["orchestrator/src/example.ts"] },
+  brief: buildFixBrief({ work_item: ID, round, findings: [blocking] }, { fingerprints: [] }),
+  changed_files: ["orchestrator/src/example.ts"],
 });
+const RISK = changeRisk(ID, ["orchestrator/src/example.ts"]);
 
 /** Drive the real state machine to each default trigger (design §7). */
 interface Trigger { reason: BlockReason; make: (config?: FactoryConfig) => WorkItem }
@@ -93,9 +95,9 @@ const TRIGGERS = {
     make: (c?: FactoryConfig) =>
       run(
         [
-          { type: "review_done", findings: review([blocking]) }, fixDone(1),
+          { type: "review_done", risk: RISK, findings: review([blocking]) }, fixDone(1),
           { type: "checks_done", results: checks("pass") },
-          { type: "review_done", findings: review([blocking]) },
+          { type: "review_done", risk: RISK, findings: review([blocking]) },
         ],
         c,
         "review",
@@ -115,7 +117,7 @@ const TRIGGERS = {
   },
   "high-risk change after first review (Lite)": {
     reason: "high-risk",
-    make: (c?: FactoryConfig) => run([{ type: "review_done", findings: review([], { risk_tier: "high" }) }], c, "review"),
+    make: (c?: FactoryConfig) => run([{ type: "review_done", risk: RISK, findings: review([], { risk_tier: "high" }) }], c, "review"),
   },
 } satisfies Record<string, Trigger>;
 

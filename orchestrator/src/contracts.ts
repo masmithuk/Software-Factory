@@ -143,6 +143,11 @@ export interface RiskResult {
   changed_lines?: number;
   /** Changed lines that count towards the size bump (excludes `risk.bump.size_exclude`). */
   counted_lines?: number;
+  /**
+   * Every file in the change, sorted. The gate needs it at review to check the
+   * reviewer covered the change and only reported on files in it (#70, #74).
+   */
+  files?: string[];
 }
 
 // ---- provenance ----

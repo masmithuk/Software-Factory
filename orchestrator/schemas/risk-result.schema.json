@@ -37,6 +37,11 @@
       "description": "Changed lines that count towards the size bump, i.e. excluding risk.bump.size_exclude paths.",
       "type": "integer",
       "minimum": 0
+    },
+    "files": {
+      "description": "Every file in the change, sorted. Required by the gate at review (#70, #74).",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/definitions/repoPath" }
     }
   }
 }

@@ -190,6 +190,21 @@ type Shape = { [key: string]: Rule | Shape };
 
 const CHECK_SHAPE: Shape = { enabled: bool, command, format: oneOf(CHECK_FORMATS) };
 
+/** A setting that may be written out but never changed (design §5 step 4, #66). */
+const pinned =
+  (value: unknown, why: string): Rule =>
+  (v, path, issues) => {
+    if (v === value) return v;
+    issues.push({ path, message: `must be ${describeValue(value)}; ${why}` });
+  };
+
+const SECRET_SCAN_FIXED = "the secret scan always runs and cannot be disabled or replaced";
+const SECRET_SCAN_SHAPE: Shape = {
+  enabled: pinned(true, SECRET_SCAN_FIXED),
+  command: pinned(DEFAULT_CHECKS.run["secret-scan"].command, SECRET_SCAN_FIXED),
+  format: pinned(DEFAULT_CHECKS.run["secret-scan"].format, SECRET_SCAN_FIXED),
+};
+
 const SHAPE: Shape = {
   edition: oneOf(EDITIONS),
   risk: {
@@ -225,7 +240,7 @@ const SHAPE: Shape = {
       "unit-tests": CHECK_SHAPE,
       build: CHECK_SHAPE,
       sast: CHECK_SHAPE,
-      "secret-scan": CHECK_SHAPE,
+      "secret-scan": SECRET_SCAN_SHAPE,
       "dependency-audit": CHECK_SHAPE,
       a11y: CHECK_SHAPE,
     },
@@ -313,7 +328,14 @@ export function parseConfig(text: string, file = CONFIG_PATH): FactoryConfig {
 
 /** Loads `<repoRoot>/.factory/config.yml`. A missing file gives the defaults. */
 export async function loadConfig(repoRoot: string): Promise<FactoryConfig> {
-  const file = join(repoRoot, CONFIG_PATH);
+  return loadConfigFile(join(repoRoot, CONFIG_PATH));
+}
+
+/**
+ * Loads a config file by path. A missing file gives the defaults. CI passes the
+ * base branch's copy, so a PR can't loosen the checks that judge it (#66).
+ */
+export async function loadConfigFile(file: string): Promise<FactoryConfig> {
   let text: string;
   try {
     text = await readFile(file, "utf8");

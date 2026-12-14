@@ -20,12 +20,20 @@ jobs:
           cache: npm
       - run: npm ci
       # The sandbox replay test (#115) runs the hooks inside the OS sandbox Claude Code uses.
-      # Ubuntu 24.04 restricts the unprivileged user namespaces bubblewrap needs.
+      # Ubuntu 24.04 strips capabilities from unprivileged user namespaces, which bubblewrap and
+      # the sandbox's seccomp helper need. Same fix as Claude Code's sandbox troubleshooting docs:
+      # an AppArmor profile allowing userns for bwrap, plus the sysctl.
       - name: Install the OS sandbox
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap socat ripgrep
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' \
+            | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Fail here, clearly, rather than in the tests.
+          node node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js true
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test

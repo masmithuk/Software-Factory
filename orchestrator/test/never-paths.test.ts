@@ -89,7 +89,8 @@ describe("factory workflow runs the never-paths check from the gate", () => {
         jobs: { checks: { permissions?: Record<string, string>; steps: { name?: string; run?: string }[] } };
       };
       const step = wf.jobs.checks.steps.find((s) => s.name === "Never-paths");
-      expect(step?.run).toContain('"$FACTORY_DIR/orchestrator/dist/src/bin/never-paths.js"');
+      expect(step?.run).toContain('bin="$FACTORY_DIR/orchestrator/dist/src/bin/never-paths.js"');
+      expect(step?.run).toContain('node "$bin" --files');
       expect(step?.run).toContain("pulls/$PR_NUMBER/files");
       expect(wf.jobs.checks.permissions?.["pull-requests"]).toBe("read");
     });

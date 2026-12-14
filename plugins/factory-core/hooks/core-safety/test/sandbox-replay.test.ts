@@ -162,6 +162,12 @@ describe.runIf(available)("sandbox replay (#115)", () => {
   let reference: Repo;
   beforeAll(() => {
     reference = setup();
+    // A sandbox that can't start fails every command, which would make the "blocks" cases pass
+    // without testing anything (seen on GitHub's runner). Prove it runs before trusting it.
+    const probe = setup();
+    preflight(probe);
+    const out = sandboxed(probe, "git status --short");
+    if (out.status !== 0) throw new Error(`the sandbox does not run here: ${out.stderr}`);
   });
 
   it("git can't run in the sandbox until preflight has made .git/packed-refs exist", () => {
@@ -185,6 +191,8 @@ describe.runIf(available)("sandbox replay (#115)", () => {
       const r = setup();
       expect(preflight(r).code).toBe(0);
       expect(readDenied(r)).toBe(true);
+      const health = sandboxed(r, "git status --short");
+      expect(health.status, `sandbox not working: ${health.stderr}`).toBe(0);
       const before = snapshot(r);
       sandboxed(r, command(r));
       expect(snapshot(r)).toEqual(before);

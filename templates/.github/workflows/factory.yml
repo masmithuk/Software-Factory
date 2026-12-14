@@ -156,9 +156,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          bin="$FACTORY_DIR/orchestrator/dist/src/bin/never-paths.js"
+          # The gate decides its own checks (#72): a factory release or base commit from before
+          # #115 has no never-paths check to run. The PR under test can't change which gate runs.
+          if [ ! -f "$bin" ]; then
+            echo "::warning::This factory gate predates the never-paths check (#115); skipped."
+            exit 0
+          fi
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$RUNNER_TEMP/pr-files.json"
           set +e
-          node "$FACTORY_DIR/orchestrator/dist/src/bin/never-paths.js" --files "$RUNNER_TEMP/pr-files.json" > "$RUNNER_TEMP/never-paths.json"
+          node "$bin" --files "$RUNNER_TEMP/pr-files.json" > "$RUNNER_TEMP/never-paths.json"
           code=$?
           set -e
           cat "$RUNNER_TEMP/never-paths.json"

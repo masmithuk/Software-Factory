@@ -48,7 +48,10 @@ models:
 
 # Deterministic checks, run before any LLM (design §5 step 4). Commands run from the repo root.
 # A missing tool, timeout or unreadable output is an `error`, which escalates (fails closed).
-# enabled: false reports the check as `skipped`, so the gap stays visible.
+# enabled: false reports the check as `skipped`, so the gap stays visible. Only a check turned off here
+# may be skipped; an enabled check that is skipped or missing stops the item (fails closed).
+# secret-scan always runs: it can't be turned off and its command and format can't be changed.
+# CI reads this file from the PR's base branch, so a PR can't change the checks that judge it.
 # format: eslint | tsc | vitest | npm-audit | semgrep | gitleaks | pa11y | axe | exit-code
 checks:
   timeout_seconds: 600

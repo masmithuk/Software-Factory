@@ -1,6 +1,7 @@
 // Work-item state machine and gate (#3), resume from blocked (#32). Design §4, §5, §7; ADR 0002.
 // Only the orchestrator calls `transition`. Agents and checks hand over JSON;
 // this module validates it against the #4 contracts and decides by rule.
+import { missingRequiredChecks } from "./checks.js";
 import type { FactoryConfig } from "./config.js";
 import {
   validate,
@@ -10,6 +11,9 @@ import {
   type RiskTier,
   type WorkItemId,
 } from "./contracts.js";
+import { fixerBriefErrors, type FixBrief } from "./fix.js";
+import { reviewScopeErrors } from "./review.js";
+import { writeWorkItemTier } from "./risk.js";
 
 export const STATES = [
   "intake", "planned", "building", "checks", "review", "fixing", "ready", "merged", "blocked", "abandoned",
@@ -88,7 +92,9 @@ export type BlockReason =
   | "cost-cap"
   | "high-risk"
   | "manual"
-  | "wrong-work-item";
+  | "wrong-work-item"
+  | "unresolved-finding"
+  | "unreported-change";
 
 export type EventType = WorkEvent["type"];
 
@@ -96,10 +102,21 @@ export type EventType = WorkEvent["type"];
 export type WorkEvent =
   | { type: "intake_checked"; has_acceptance_criteria: boolean }
   | { type: "plan_ready"; risk?: unknown; human_approved?: boolean }
-  | { type: "build_done" }
+  /** `revision`: the commit the build pushed. Checks must be for this revision (#74). */
+  | { type: "build_done"; revision: string }
   | { type: "checks_done"; results: unknown }
-  | { type: "review_done"; findings: unknown }
-  | { type: "fix_done"; result: unknown }
+  /**
+   * `risk`: `computeRisk()` on the change being reviewed, at the current revision,
+   * with `files` listing every file in it. Computed by the orchestrator, never the
+   * reviewer. Required: the tier can't drop below it and the review must cover it (#70, #74).
+   */
+  | { type: "review_done"; findings: unknown; risk: unknown }
+  /**
+   * `brief`: the fix brief the fixer was given. `changed_files`: what the fix commit
+   * really changed, from `gitChangedFiles(<revision before the round>, result.revision)`
+   * (empty if nothing was pushed). Both come from the orchestrator, not the fixer (#68, #79).
+   */
+  | { type: "fix_done"; result: unknown; brief: FixBrief; changed_files: string[] }
   | { type: "merged" }
   | { type: "guard_tripped"; guard: "data-guard" | "cost-cap"; detail: string }
   | { type: "escalate"; detail: string }
@@ -138,10 +155,17 @@ export interface WorkItem {
   /** Fingerprint keys of blocking findings from earlier review rounds. */
   seen_fingerprints: string[];
   /**
-   * Files the last fix round changed (#11). The next review covers only these.
-   * Absent: review the whole change.
+   * Files the next review must cover (#11, #78, #79): every file the fix rounds since
+   * the last review really changed (from git), plus the files of open blocking findings.
+   * Absent or empty: review the whole change.
    */
   rereview_files?: string[];
+  /** The revision checks must be for: from `build_done`, then each fix round's push (#74). */
+  revision?: string;
+  /** Blocking findings from the last review. They stay open until a later review (#78). */
+  open_findings?: Finding[];
+  /** Ids of open findings a fix round since the last review says it fixed. */
+  fixed_findings?: string[];
   blocked?: BlockedInfo;
   /** Human resolutions of earlier blocks, oldest first (#32). For the provenance record. */
   resolutions?: ResolutionRecord[];
@@ -193,6 +217,15 @@ function maxTier(...tiers: (RiskTier | undefined)[]): RiskTier | undefined {
     undefined,
   );
 }
+
+const SHA = /^[0-9a-f]{7,40}$/;
+
+/** Same commit, allowing a short SHA to match a full one. */
+function sameRevision(a: string, b: string): boolean {
+  return a === b || (SHA.test(a) && SHA.test(b) && (a.startsWith(b) || b.startsWith(a)));
+}
+
+const sortedUnique = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 
 export function fingerprintKey(f: Finding): string {
   const fp = f.fingerprint_candidate;
@@ -265,33 +298,82 @@ function decide(item: WorkItem, event: WorkEvent, config: FactoryConfig, now: Da
     }
 
     case "build_done":
-      return { to: "checks" };
+      if (typeof event.revision !== "string" || !SHA.test(event.revision)) {
+        return { reject: "build_done needs the built revision (a commit SHA)" };
+      }
+      return { to: "checks", patch: { revision: event.revision } };
 
     case "checks_done": {
       const p = parse("check-results", event.results, item);
       if ("wrongItem" in p) return wrongItem(p.wrongItem);
       if ("ambiguous" in p) return ambiguous(item, config, p.ambiguous, () => needFix(item, config, p.ambiguous));
+      // Results for any other revision (stale or replayed) never count (#74).
+      // No expected revision (after a human resume): the first results set it.
+      const rev = p.value.revision;
+      if (item.revision !== undefined && !sameRevision(item.revision, rev)) {
+        const detail = `check results are for ${rev}, expected ${item.revision}`;
+        return ambiguous(item, config, detail, () => ({ reject: detail }));
+      }
+      const patch: Partial<WorkItem> = item.revision === undefined ? { revision: rev } : {};
       const errored = p.value.checks.filter((c) => c.status === "error").map((c) => c.name);
       const failed = p.value.checks.filter((c) => c.status === "fail").map((c) => c.name);
       if (errored.length) {
         const detail = `check(s) errored: ${errored.join(", ")}`;
-        return ambiguous(item, config, detail, () => needFix(item, config, detail));
+        return ambiguous(item, config, detail, () => needFix(item, config, detail, patch));
       }
-      if (failed.length) return needFix(item, config, `check(s) failed: ${failed.join(", ")}`);
-      return { to: "review" };
+      // Required checks fail closed: skipped or missing is never green (#69).
+      const missing = missingRequiredChecks(p.value, config);
+      if (missing.length) {
+        const detail = `required check(s) skipped or missing: ${missing.join(", ")}`;
+        return ambiguous(item, config, detail, () => needFix(item, config, detail, patch));
+      }
+      if (failed.length) return needFix(item, config, `check(s) failed: ${failed.join(", ")}`, patch);
+      return { to: "review", patch };
     }
 
     case "review_done": {
+      // The computed tier for the built change is the floor; the reviewer can only raise it (#70, ADR 0005).
+      if (event.risk === undefined) {
+        return { reject: "review_done needs the computed risk result for the change under review" };
+      }
+      const rp = parse("risk-result", event.risk, item);
+      if ("wrongItem" in rp) return wrongItem(rp.wrongItem);
+      if ("ambiguous" in rp) return { reject: `computed risk result is invalid: ${rp.ambiguous}` };
+      const changed = rp.value.files;
+      if (!changed?.length) return { reject: "computed risk result must list the change's files" };
+
       const p = parse("reviewer-findings", event.findings, item);
       if ("wrongItem" in p) return wrongItem(p.wrongItem);
       if ("ambiguous" in p) return ambiguous(item, config, p.ambiguous, () => needFix(item, config, p.ambiguous));
       const r = p.value;
-      const tier = maxTier(item.risk_tier, r.risk_tier, r.suggest_raise_tier);
+      const tier = maxTier(item.risk_tier, rp.value.tier, r.risk_tier, r.suggest_raise_tier);
+      const tierPatch: Partial<WorkItem> = tier ? { risk_tier: tier } : {};
+
+      // The review must cover the change (or the re-review scope) and stay inside it (#68, #74).
+      // A review that doesn't is never a pass: it always stops; config only decides the issue.
+      // A re-review file no longer in the change (reverted to base) can't be reviewed, so it isn't required.
+      const rereview = (item.rereview_files ?? []).filter((f) => changed.includes(f));
+      const required = rereview.length ? rereview : changed;
+      const scope = reviewScopeErrors(r, { work_item: item.id, files: changed, required });
+      if (scope.length) {
+        return {
+          block: "ambiguous-result",
+          detail: `review rejected: ${scope.join("; ")}`,
+          notify: esc.on_ambiguous_result,
+          patch: tierPatch,
+        };
+      }
+
       const blocking = r.findings.filter((f) => f.severity === "blocking");
       const keys = [...new Set(blocking.map(fingerprintKey))];
       const patch: Partial<WorkItem> = {
-        ...(tier ? { risk_tier: tier } : {}),
+        ...tierPatch,
         seen_fingerprints: [...new Set([...item.seen_fingerprints, ...keys])],
+        // This review supersedes the last: its blocking findings are the open ones,
+        // and the re-review scope it consumed starts again empty.
+        open_findings: blocking,
+        fixed_findings: [],
+        rereview_files: [],
       };
       const repeats = keys.filter((k) => item.seen_fingerprints.includes(k));
       if (repeats.length) {
@@ -309,23 +391,88 @@ function decide(item: WorkItem, event: WorkEvent, config: FactoryConfig, now: Da
 
     case "fix_done": {
       // Always back through checks, even when a known fix was used (#11).
-      // An unclear result clears the re-review scope, so the next review is full.
-      const full: Partial<WorkItem> = { rereview_files: undefined };
+      // An unclear result clears the re-review scope and the expected revision,
+      // so the next checks and review cover everything.
+      const full: Partial<WorkItem> = { rereview_files: undefined, revision: undefined };
+      const brief = event.brief;
+      if (typeof brief !== "object" || brief === null || !Array.isArray(brief.items)) {
+        return { reject: "fix_done needs the fix brief the fixer was given" };
+      }
+      if (brief.work_item !== item.id || brief.round !== item.fix_rounds) {
+        return { reject: `fix brief is for ${brief.work_item} round ${brief.round}, not ${item.id} round ${item.fix_rounds}` };
+      }
+      const actual = event.changed_files;
+      if (!Array.isArray(actual) || actual.some((f) => typeof f !== "string")) {
+        return { reject: "fix_done needs changed_files from git for the pushed revision" };
+      }
       const p = parse("fixer-result", event.result, item);
       if ("wrongItem" in p) return wrongItem(p.wrongItem);
       if ("ambiguous" in p) {
         return ambiguous(item, config, p.ambiguous, () => ({ to: "checks", note: p.ambiguous, patch: full }));
       }
-      if (p.value.round !== item.fix_rounds) {
-        const detail = `fixer reported round ${p.value.round}, expected ${item.fix_rounds}`;
-        return ambiguous(item, config, detail, () => ({ to: "checks", note: detail, patch: full }));
+      const r = p.value;
+      // Brief-level checks run here, not only in the skill (#68). A rejected
+      // result always stops: it is never a pass and never recorded as a known fix.
+      const bad = fixerBriefErrors(r, brief);
+      if (bad.length) {
+        return { block: "ambiguous-result", detail: `fixer result rejected: ${bad.join("; ")}`, notify: esc.on_ambiguous_result, patch: full };
       }
-      const files = [...new Set(p.value.changed_files)].sort();
-      const known = p.value.outcomes.filter((o) => o.known_fix_ref !== undefined);
+
+      // What was really pushed decides the re-review, not the fixer's list (#79).
+      const real = sortedUnique(actual);
+      const reported = sortedUnique(r.changed_files);
+      const unreported = real.filter((f) => !reported.includes(f));
+      const untouched = reported.filter((f) => !real.includes(f));
+      if (unreported.length || untouched.length) {
+        const parts = [
+          unreported.length ? `changed but not reported: ${unreported.join(", ")}` : "",
+          untouched.length ? `reported but not changed: ${untouched.join(", ")}` : "",
+        ].filter(Boolean);
+        return {
+          block: "unreported-change",
+          detail: `security: fix commit ${r.revision ?? "(none)"} does not match the fixer's changed_files; ${parts.join("; ")}`,
+          notify: true,
+          security: true,
+          patch: full,
+        };
+      }
+
+      // Every open blocking finding must be fixed; anything else goes to a human (#78).
+      const open = item.open_findings ?? [];
+      const fixedBefore = item.fixed_findings ?? [];
+      const pending = open.filter((f) => !fixedBefore.includes(f.id));
+      const briefIds = new Set(brief.items.map((i) => i.finding.id));
+      const left = pending.filter((f) => !briefIds.has(f.id)).map((f) => f.id);
+      if (left.length) {
+        const detail = `open blocking finding(s) not in the fix brief: ${left.join(", ")}`;
+        return { block: "ambiguous-result", detail, notify: esc.on_ambiguous_result, patch: full };
+      }
+      const openIds = new Set(open.map((f) => f.id));
+      const unresolved = r.outcomes.filter((o) => openIds.has(o.finding_id) && o.status !== "fixed");
+      if (unresolved.length) {
+        return {
+          block: "unresolved-finding",
+          detail: `blocking finding(s) not fixed: ${unresolved.map((o) => `${o.finding_id} ${o.status}`).join(", ")}`,
+          notify: true,
+          patch: full,
+        };
+      }
+
+      const fixedNow = r.outcomes.filter((o) => openIds.has(o.finding_id)).map((o) => o.finding_id);
+      const patch: Partial<WorkItem> = {
+        revision: r.revision ?? item.revision,
+        fixed_findings: sortedUnique([...fixedBefore, ...fixedNow]),
+        // Absent scope means a full review is already due; keep it that way.
+        rereview_files:
+          item.rereview_files === undefined
+            ? undefined
+            : sortedUnique([...item.rereview_files, ...real, ...open.map((f) => f.file)]),
+      };
+      const known = r.outcomes.filter((o) => o.known_fix_ref !== undefined);
       const note = known.length
         ? `known fix(es): ${known.map((o) => `${o.finding_id}=${o.known_fix_ref} (${o.known_fix_match})`).join(", ")}`
         : undefined;
-      return { to: "checks", ...(note ? { note } : {}), patch: files.length ? { rereview_files: files } : full };
+      return { to: "checks", ...(note ? { note } : {}), patch };
     }
 
     case "merged":
@@ -422,8 +569,10 @@ function resolve(
     note: `resumed by ${login} (fix rounds ${event.fix_rounds}; ${fingerprints}): ${reason}`,
     patch: {
       blocked: undefined,
-      // A person may have changed code by hand: the next review covers the whole change.
+      // A person may have changed code by hand: the next review covers the whole change,
+      // and the next check results set the expected revision.
       rereview_files: undefined,
+      revision: undefined,
       fix_rounds: rounds,
       ...(reset ? { seen_fingerprints: [] } : {}),
       resolutions: [...(item.resolutions ?? []), record],
@@ -474,4 +623,21 @@ export function transition(
     };
   }
   return { ok: true, item: next };
+}
+
+/**
+ * `transition`, then record the gated tier for hooks (ADR 0011) when the event
+ * succeeded. The orchestrator calls this, not `transition`, when it has a repo:
+ * the tier file always holds the tier the gate decided, computed tier included (#70).
+ */
+export async function transitionAndRecord(
+  repoRoot: string,
+  item: WorkItem,
+  event: WorkEvent,
+  config: FactoryConfig,
+  now: Date = new Date(),
+): Promise<TransitionResult> {
+  const r = transition(item, event, config, now);
+  if (r.ok && r.item.risk_tier !== undefined) await writeWorkItemTier(repoRoot, r.item.risk_tier, r.item.id);
+  return r;
 }

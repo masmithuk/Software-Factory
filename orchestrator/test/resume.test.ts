@@ -1,5 +1,6 @@
 // Resume work items from blocked (#32). All fixture data is synthetic. No live data.
 import { describe, expect, it } from "vitest";
+import { REV, changeRisk, fixDoneFor, requiredChecks } from "./gate-helpers.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { validate, type Provenance } from "../src/contracts.js";
 import { buildEscalationIssue } from "../src/escalation.js";
@@ -67,7 +68,7 @@ describe("resume to each allowed state", () => {
     let item = apply(blocked(), { type: "resume", to: "checks", fix_rounds: "keep", resolution: byHuman() });
     item = apply(item, {
       type: "checks_done",
-      results: { work_item: ID, revision: "abc1234", checks: [{ name: "unit", kind: "other", status: "fail" }] },
+      results: requiredChecks(ID, [{ name: "unit", kind: "other", status: "fail" }]),
     });
     expect(item.state).toBe("blocked");
     expect(item.blocked?.reason).toBe("fix-round-cap");
@@ -75,7 +76,7 @@ describe("resume to each allowed state", () => {
 
   it("the resumed item flows on normally", () => {
     const item = apply(blocked(), { type: "resume", to: "building", fix_rounds: "reset", resolution: byHuman() });
-    expect(apply(item, { type: "build_done" }).state).toBe("checks");
+    expect(apply(item, { type: "build_done", revision: REV }).state).toBe("checks");
   });
 
   it("a closed issue can also resume (the resolution names the target)", () => {
@@ -95,6 +96,7 @@ describe("repeat-fingerprint detection after resume (#59)", () => {
   const KEY = "null-handling|orchestrator|unchecked optional access";
   const reviewWith = (id: string): WorkEvent => ({
     type: "review_done",
+    risk: changeRisk(ID, ["orchestrator/src/example.ts"]),
     findings: {
       work_item: ID,
       reviewer: "reviewer-lite",
@@ -125,16 +127,23 @@ describe("repeat-fingerprint detection after resume (#59)", () => {
   const resumeTo = (item: WorkItem, fix_rounds: "reset" | "keep"): WorkItem =>
     apply(item, { type: "resume", to: "checks", fix_rounds, resolution: byHuman() });
   const passChecks = (item: WorkItem): WorkItem =>
-    apply(item, { type: "checks_done", results: { work_item: ID, revision: "abc1234", checks: [{ name: "unit", kind: "other", status: "pass" }] } });
+    apply(item, { type: "checks_done", results: requiredChecks(ID) });
   /** Resume, then checks pass and the item reaches review. */
   const resumedToReview = (fix_rounds: "reset" | "keep"): WorkItem => passChecks(resumeTo(seen(), fix_rounds));
   /** A failed review sends the item to fixing; the fixer and checks bring it back to review. */
   const backToReview = (item: WorkItem): WorkItem =>
     passChecks(
-      apply(item, {
-        type: "fix_done",
-        result: { work_item: ID, model: "sonnet", round: item.fix_rounds, outcomes: [{ finding_id: "F1", status: "fixed" }], changed_files: ["orchestrator/src/example.ts"] },
-      }),
+      apply(
+        item,
+        fixDoneFor(item, {
+          work_item: ID,
+          model: "sonnet",
+          round: item.fix_rounds,
+          revision: REV,
+          outcomes: (item.open_findings ?? []).map((f) => ({ finding_id: f.id, status: "fixed" as const })),
+          changed_files: ["orchestrator/src/example.ts"],
+        }),
+      ),
     );
 
   it("reset: earlier fingerprints are cleared, so the first post-resume occurrence does not block", () => {

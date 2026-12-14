@@ -176,16 +176,16 @@ describe("runChecks", () => {
     const r = await runChecks({ work_item: ID, revision: REV, cwd: ROOT, config: fakeConfig(), exec: fakeExec(await allGreen()) });
     expect(r.checks.map((c) => c.kind)).toEqual([...CHECK_KINDS]);
     expect(validate("check-results", r).ok).toBe(true);
-    expect(checksGreen(r)).toBe(true);
+    expect(checksGreen(r, fakeConfig())).toBe(true);
   });
 
-  it("reports disabled and unselected checks as skipped without running them", async () => {
+  it("reports disabled and unselected checks as skipped without running them (the secret scan always runs)", async () => {
     const cfg = fakeConfig();
     cfg.checks.run.sast.enabled = false;
     const calls: string[] = [];
     const exec: Exec = async (c) => (calls.push(c), ran("", 0));
     const r = await runChecks({ work_item: ID, revision: REV, cwd: ROOT, config: cfg, exec, only: ["types", "sast"] });
-    expect(calls).toEqual(["types"]);
+    expect(calls).toEqual(["types", "secret-scan"]);
     expect(r.checks.find((c) => c.kind === "sast")).toMatchObject({ status: "skipped", summary: "disabled in config" });
     expect(r.checks.find((c) => c.kind === "lint")).toMatchObject({ status: "skipped", summary: "not selected" });
   });

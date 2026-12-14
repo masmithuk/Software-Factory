@@ -166,6 +166,7 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
     reasons,
     changed_lines: changedLines,
     counted_lines: countedLines,
+    files: [...new Set(input.files.map((f) => f.path))].sort(),
   };
 }
 

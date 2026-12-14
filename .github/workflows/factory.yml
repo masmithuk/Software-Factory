@@ -9,6 +9,8 @@
 #
 # Setup:
 #   1. Copy this file to .github/workflows/factory.yml and set the `# per-repo` lines below.
+#      FACTORY_REF must be a factory release tag (vX.Y.Z) or commit SHA, never a branch, and should match
+#      the plugin `ref` in .claude/settings.json (#82). Until that tag exists, the checkout fails loudly.
 #   2. Create the `factory:review` label.
 #   3. Add the repo secret CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token` with your Pro/Max account).
 #      Never commit it. Fork PRs never get secrets, so their reviews are skipped.
@@ -34,7 +36,7 @@ concurrency:
 env:
   APP_DIR: demo-app                             # per-repo: folder with the app and its .factory/config.yml
   FACTORY_REPO: masmithuk/software-factory      # per-repo
-  FACTORY_REF: main                             # per-repo: pin a release tag or commit SHA
+  FACTORY_REF: main                             # per-repo: unused here; the factory gates itself from the PR base (#72)
   REVIEW_LABEL: factory:review
   REVIEW_MODEL: sonnet
   # Prompts bigger than this are not sent (roughly 75k tokens). Split the PR instead (design §11).

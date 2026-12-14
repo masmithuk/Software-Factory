@@ -1,10 +1,11 @@
 {
+  "$comment": "Generated synthetic values, format-valid but clearly fake (#96): email under the factory-synthetic.co.uk test domain, IPv4 from the shared non-routable 100.64.0.0/10 range, postcodes in the non-existent AA area. Do not reuse outside this folder.",
   "positive": {
     "ni-number": "Employee NI: AB 12 34 56 C",
-    "email": "contact: sam.taylor.synthetic@gmail.com",
+    "email": "contact: synthetic.person.0001@factory-synthetic.co.uk",
     "uk-phone": "mobile 07123 456789",
     "intl-phone": "call +1 415 555 2671",
-    "uk-postcode": "Address: 1 Test Street, Leeds LS1 4AP",
+    "uk-postcode": "Address: 1 Test Street, Testtown AA1 9ZZ",
     "vehicle-reg": "Car reg AB51 CDE",
     "card-number": "Card 4000 1234 5678 9017",
     "bank-account": "Sort code 12-34-56 account 12345678",
@@ -13,7 +14,7 @@
     "passport-number": "passport_number: 123456789",
     "driving-licence": "licence TESTA905159AB9XY",
     "date-of-birth": "\"dob\": \"1984-07-21\"",
-    "ip-address": "client connected from 81.2.69.160",
+    "ip-address": "client connected from 100.64.17.23",
     "mac-address": "device mac 02:1a:2b:3c:4d:5e",
     "imei": "imei: 351234567890124",
     "device-or-cookie-id": "\"deviceId\": \"a1b2c3d4e5f6a7b8\"",

@@ -9,8 +9,9 @@
 #
 # Setup:
 #   1. Copy this file to .github/workflows/factory.yml and set the `# per-repo` lines below.
-#      FACTORY_REF must be a factory release tag (vX.Y.Z) or commit SHA, never a branch, and should match
-#      the plugin `ref` in .claude/settings.json (#82). Until that tag exists, the checkout fails loudly.
+#      FACTORY_REF must be a factory release: a vX.Y.Z tag that has a GitHub Release, or the commit SHA of
+#      one, never a branch. It must match the plugin `ref` in .claude/settings.json (#82, #118). A tag with no
+#      Release didn't pass the live eval; the "Check the factory pin is a release" step fails on it.
 #   2. Create the `factory:review` label.
 #   3. Add the repo secret CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token` with your Pro/Max account).
 #      Never commit it. Fork PRs never get secrets, so their reviews are skipped.
@@ -36,7 +37,7 @@ concurrency:
 env:
   APP_DIR: "."                                  # per-repo: folder with the app and its .factory/config.yml
   FACTORY_REPO: masmithuk/software-factory      # per-repo
-  FACTORY_REF: v0.1.0                           # per-repo: a release tag or commit SHA, never a branch (#82)
+  FACTORY_REF: v0.1.0                           # per-repo: a released tag or its SHA, never a branch (#118)
   REVIEW_LABEL: factory:review
   STATE_STORE: issue                            # per-repo: issue (state comment on the work item's issue) or file
   FACTORY_LOGINS: ""                            # per-repo: comma-separated accounts the factory acts as
@@ -78,6 +79,43 @@ jobs:
           # No config on the base branch: an empty file gives the defaults.
           if [ -f "$src" ]; then cp "$src" "$RUNNER_TEMP/base-config.yml"; else : > "$RUNNER_TEMP/base-config.yml"; fi
           rm -rf .factory-base
+
+      # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
+      # workflow made, with the live-eval report attached, or the commit SHA of one. A tag alone proves
+      # nothing. The plugin pin in .claude/settings.json must be the same ref, or agents run unchecked code.
+      - name: Check the factory pin is a release
+        if: env.FACTORY_REPO != github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$FACTORY_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            tags="$FACTORY_REF"
+          elif [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            tags=$(gh api --paginate "repos/$FACTORY_REPO/releases?per_page=100" | jq -r '.[] | select(.draft | not) | .tag_name')
+          else
+            echo "::error::FACTORY_REF must be a factory release tag (vX.Y.Z) or the full commit SHA of one, not '$FACTORY_REF'."; exit 1
+          fi
+          pinned=""
+          for tag in $tags; do
+            release=$(gh api "repos/$FACTORY_REPO/releases/tags/$tag" 2> /dev/null) || continue
+            jq -e '(.draft | not) and (.prerelease | not) and .author.login == "github-actions[bot]"
+              and any(.assets[]; .name == "evals-latest.json")' <<< "$release" > /dev/null || continue
+            sha=$(gh api "repos/$FACTORY_REPO/commits/$tag" 2> /dev/null | jq -r .sha) || continue
+            if [ "$FACTORY_REF" = "$tag" ] || [ "$FACTORY_REF" = "$sha" ]; then pinned="$tag"; break; fi
+          done
+          if [ -z "$pinned" ]; then
+            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (no GitHub Release made by the release workflow with evals-latest.json). Pin a released version."; exit 1
+          fi
+          if [ -f .claude/settings.json ]; then
+            refs=$(jq -r --arg repo "$FACTORY_REPO" '.extraKnownMarketplaces // {} | .[] | .source
+              | select((.repo // "" | ascii_downcase) == ($repo | ascii_downcase)) | .ref // "(none)"' .claude/settings.json)
+            for ref in $refs; do
+              if [ "$ref" != "$FACTORY_REF" ]; then
+                echo "::error::.claude/settings.json pins the factory plugin to $ref, but FACTORY_REF is $FACTORY_REF. Pin both to the same release."; exit 1
+              fi
+            done
+          fi
+          echo "Factory pin $FACTORY_REF is release $pinned."
 
       # The gate (checks stage, risk tiering, review prompt and parser) always comes from a separate
       # checkout, never from the PR under review (#72). App repos use the pinned FACTORY_REF; the
@@ -174,6 +212,43 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
+      # workflow made, with the live-eval report attached, or the commit SHA of one. A tag alone proves
+      # nothing. The plugin pin in .claude/settings.json must be the same ref, or agents run unchecked code.
+      - name: Check the factory pin is a release
+        if: env.FACTORY_REPO != github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$FACTORY_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            tags="$FACTORY_REF"
+          elif [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            tags=$(gh api --paginate "repos/$FACTORY_REPO/releases?per_page=100" | jq -r '.[] | select(.draft | not) | .tag_name')
+          else
+            echo "::error::FACTORY_REF must be a factory release tag (vX.Y.Z) or the full commit SHA of one, not '$FACTORY_REF'."; exit 1
+          fi
+          pinned=""
+          for tag in $tags; do
+            release=$(gh api "repos/$FACTORY_REPO/releases/tags/$tag" 2> /dev/null) || continue
+            jq -e '(.draft | not) and (.prerelease | not) and .author.login == "github-actions[bot]"
+              and any(.assets[]; .name == "evals-latest.json")' <<< "$release" > /dev/null || continue
+            sha=$(gh api "repos/$FACTORY_REPO/commits/$tag" 2> /dev/null | jq -r .sha) || continue
+            if [ "$FACTORY_REF" = "$tag" ] || [ "$FACTORY_REF" = "$sha" ]; then pinned="$tag"; break; fi
+          done
+          if [ -z "$pinned" ]; then
+            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (no GitHub Release made by the release workflow with evals-latest.json). Pin a released version."; exit 1
+          fi
+          if [ -f .claude/settings.json ]; then
+            refs=$(jq -r --arg repo "$FACTORY_REPO" '.extraKnownMarketplaces // {} | .[] | .source
+              | select((.repo // "" | ascii_downcase) == ($repo | ascii_downcase)) | .ref // "(none)"' .claude/settings.json)
+            for ref in $refs; do
+              if [ "$ref" != "$FACTORY_REF" ]; then
+                echo "::error::.claude/settings.json pins the factory plugin to $ref, but FACTORY_REF is $FACTORY_REF. Pin both to the same release."; exit 1
+              fi
+            done
+          fi
+          echo "Factory pin $FACTORY_REF is release $pinned."
 
       # The gate (checks stage, risk tiering, review prompt and parser) always comes from a separate
       # checkout, never from the PR under review (#72). App repos use the pinned FACTORY_REF; the

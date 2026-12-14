@@ -67,11 +67,11 @@ describe("releaseGate", () => {
 describe("release workflow", () => {
   const read = (p: string) => readFileSync(join(root, p), "utf8");
 
-  it("runs the live release eval on every version tag, and creates the release only after it passes", () => {
+  // Trigger, tagging and pinning: orchestrator/test/release-workflow.test.ts (#118).
+  it("runs the live release eval, and tags and releases only after it passes", () => {
     const wf = read(".github/workflows/release.yml");
-    expect(wf).toMatch(/on:\s*\n\s*push:\s*\n\s*tags:\s*\n\s*- "v\*"/);
     expect(wf).toContain("npm run eval:release -w evals");
-    expect(wf).toMatch(/needs: release-eval/);
+    expect(wf).toMatch(/needs: \[preflight, release-eval\]/);
     expect(wf).toMatch(/gh release create[^\n]*evals-latest\.json/);
   });
 

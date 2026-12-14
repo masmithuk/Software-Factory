@@ -1,35 +1,88 @@
-# Release gate (#67, design §13–14). Pushing a version tag runs the live eval: the model reviewer
-# on every seeded review bug, against demo-app. The GitHub release is created only if it passes
-# (catch rate ≥ 80%, guard 100%, checks layer complete, repeated issue reaches prevention, controls
-# clean), with the eval report attached. Spends tokens: one reviewer call per review bug and control.
+# Release gate (#67, #118, design §13–14). A release is started by hand (Actions → Release → Run
+# workflow, from main) with the version to release. It runs the live eval (the model reviewer on every
+# seeded review bug, against demo-app) on that exact commit, and only if it passes (catch rate ≥ 80%,
+# guard 100%, checks layer complete, repeated issue reaches prevention, controls clean) creates the
+# vX.Y.Z tag on that commit and the GitHub Release with the eval report. So a v* tag only ever exists
+# for an evaluated commit: app repos pin the tag, not the Release page (#118).
 #
-# Needs the repo secret CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token`). Never commit it.
-# The refreshed reviewer recordings are uploaded as an artifact; commit them in a PR if they changed.
+# Pushing a v* tag yourself does nothing here: this workflow refuses an existing tag, so a hand-made tag
+# never gets a Release, and app CI refuses a pin without one. The tag ruleset in
+# .github/rulesets/release-tags.json (applied as repo ruleset 29518240) stops anyone moving or deleting a
+# v* tag. It can't restrict creation: on a personal-account repo GitHub Actions can't be a bypass actor.
+# After the move to an org (design §13), add a "creation" rule with the Actions app as the only bypass.
+#
+# Spends tokens: one reviewer call per review bug and control. Needs the repo secret
+# CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token`). Never commit it. The refreshed reviewer
+# recordings are uploaded as an artifact; commit them in a PR if they changed.
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, vX.Y.Z. Must match .claude-plugin/marketplace.json on main."
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+# One release at a time, whatever the version.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
   CLAUDE_CODE_VERSION: 2.1.346
 
 jobs:
+  preflight:
+    name: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Before any tokens are spent: reviewed code only, a new semver tag, matching the plugin version.
+      - name: Check the version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Release from $DEFAULT_BRANCH only (this run is on $REF): only reviewed code is released."; exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must be vX.Y.Z, not '$VERSION'."; exit 1
+          fi
+          if ! jq -e --arg v "${VERSION#v}" '.metadata.version == $v and all(.plugins[]; .version == $v)' \
+              .claude-plugin/marketplace.json > /dev/null; then
+            echo "::error::$VERSION doesn't match the marketplace and every plugin version in .claude-plugin/marketplace.json. Bump them in a PR first."; exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+            echo "::error::Tag $VERSION already exists. Versions are never reused or moved: release a new one."; exit 1
+          fi
+          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
   release-eval:
     name: live-eval
+    needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -64,8 +117,9 @@ jobs:
 
   release:
     name: create-release
-    needs: release-eval
+    needs: [preflight, release-eval]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
@@ -73,13 +127,17 @@ jobs:
         with:
           name: release-eval
           path: eval
-      - name: Create the release with the eval report
+      # The tag is created here, on the evaluated commit, and only after the eval passed. Creating the
+      # ref fails if the tag already exists, so a tag is never moved or reused (#118).
+      - name: Create the tag and the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          SHA: ${{ needs.preflight.outputs.sha }}
         run: |
-          report=$(find eval -name evals-latest.json | head -1)
+          report=$(find eval -name evals-latest.json 2>/dev/null | head -1)
           if [ -z "$report" ]; then echo "::error::No eval report; not releasing."; exit 1; fi
           cp "$report" evals-latest.json
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" > /dev/null
           gh release create "$TAG" evals-latest.json --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$TAG" --notes "Live eval passed the release gate (design §13–14). Report attached: evals-latest.json."
+            --title "$TAG" --notes "Live eval passed the release gate on $SHA (design §13–14). Report attached: evals-latest.json."

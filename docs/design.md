@@ -285,6 +285,7 @@ App repos only hold repo-specific config: CLAUDE.md, `.claude/settings.json` (pi
 ## 13. Releasing the factory
 
 - Semantic versioning; tagged releases; app repos pin a version.
+- A `v*` tag exists only for a commit that passed the live eval: the release workflow creates the tag and the Release together, and a tag ruleset stops anyone moving or deleting `v*` tags. App CI refuses a pin with no Release made by that workflow (#118). Once the repo is in an org, the ruleset also restricts tag creation to GitHub Actions.
 - A change to skills, rules or hooks must pass the evals against the demo app before release.
 - Agents may draft factory changes; a human approves every rule, hook or skill change.
 - Moves to the company GitHub org before any client repo uses it.

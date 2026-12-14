@@ -23,7 +23,7 @@ npm test -w evals              # free and fast, also runs in CI: guard block rat
 npm ci --prefix demo-app       # once, before the full run
 npm run eval -w evals          # full run, also in CI: checks + replayed reviewer (about 1 minute, no tokens)
 EVAL_LIVE=1 npm run eval -w evals   # the model reviewer instead of the recordings; refreshes them (spends tokens)
-npm run eval:release -w evals  # live run plus the release gate; .github/workflows/release.yml runs it on each v* tag
+npm run eval:release -w evals  # live run plus the release gate; .github/workflows/release.yml runs it before tagging a release
 ```
 
 The full run prints a summary and writes `evals/results/latest.json` (gitignored). It fails if:
@@ -35,7 +35,7 @@ The full run prints a summary and writes `evals/results/latest.json` (gitignored
 - any control gets a blocking or major finding, or fails a check;
 - a checks bug is not caught by every check in its `expected_checks`.
 
-`eval:release` (`EVAL_LIVE=1 EVAL_RELEASE=1`) also fails unless the run was live and the model reviewed every review bug. The release workflow creates the GitHub release only after it passes, with the report attached.
+`eval:release` (`EVAL_LIVE=1 EVAL_RELEASE=1`) also fails unless the run was live and the model reviewed every review bug. The release workflow (started by hand from main) creates the vX.Y.Z tag on the evaluated commit, and the GitHub release with the report attached, only after it passes. No tag exists for a failed run (#118).
 
 ### Layers
 

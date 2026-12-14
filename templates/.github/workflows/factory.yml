@@ -73,20 +73,21 @@ jobs:
           if [ -f "$src" ]; then cp "$src" "$RUNNER_TEMP/base-config.yml"; else : > "$RUNNER_TEMP/base-config.yml"; fi
           rm -rf .factory-base
 
+      # The gate (checks stage, risk tiering, review prompt and parser) always comes from a separate
+      # checkout, never from the PR under review (#72). App repos use the pinned FACTORY_REF; the
+      # factory's own repo uses the PR's base commit, so a PR can't change the gate it must pass.
       - name: Get the factory
-        if: env.FACTORY_REPO != github.repository
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FACTORY_REPO }}
-          ref: ${{ env.FACTORY_REF }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}
           path: .factory-tool
           persist-credentials: false
 
       - name: Locate the factory
         run: |
-          # Case-insensitive, like the `if:` expressions above (GitHub repo names are).
-          if [ "${FACTORY_REPO,,}" = "${GITHUB_REPOSITORY,,}" ]; then dir="$GITHUB_WORKSPACE"; else dir="$GITHUB_WORKSPACE/.factory-tool"; fi
-          echo "FACTORY_DIR=$dir" >> "$GITHUB_ENV"
+          # Always the separate checkout above, also in the factory's own repo (#72).
+          echo "FACTORY_DIR=$GITHUB_WORKSPACE/.factory-tool" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v4
         with:
@@ -94,7 +95,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             ${{ env.APP_DIR }}/package-lock.json
-            ${{ env.FACTORY_REPO == github.repository && 'package-lock.json' || '.factory-tool/package-lock.json' }}
+            .factory-tool/package-lock.json
 
       - name: Build the orchestrator
         working-directory: ${{ env.FACTORY_DIR }}
@@ -163,20 +164,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The gate (checks stage, risk tiering, review prompt and parser) always comes from a separate
+      # checkout, never from the PR under review (#72). App repos use the pinned FACTORY_REF; the
+      # factory's own repo uses the PR's base commit, so a PR can't change the gate it must pass.
       - name: Get the factory
-        if: env.FACTORY_REPO != github.repository
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FACTORY_REPO }}
-          ref: ${{ env.FACTORY_REF }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}
           path: .factory-tool
           persist-credentials: false
 
       - name: Locate the factory
         run: |
-          # Case-insensitive, like the `if:` expressions above (GitHub repo names are).
-          if [ "${FACTORY_REPO,,}" = "${GITHUB_REPOSITORY,,}" ]; then dir="$GITHUB_WORKSPACE"; else dir="$GITHUB_WORKSPACE/.factory-tool"; fi
-          echo "FACTORY_DIR=$dir" >> "$GITHUB_ENV"
+          # Always the separate checkout above, also in the factory's own repo (#72).
+          echo "FACTORY_DIR=$GITHUB_WORKSPACE/.factory-tool" >> "$GITHUB_ENV"
           echo "REVIEW_DIR=$RUNNER_TEMP/review" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v4

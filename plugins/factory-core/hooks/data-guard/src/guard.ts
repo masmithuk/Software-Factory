@@ -63,6 +63,30 @@ function scanFile(path: string): Finding[] {
   return scanText(buf.toString("utf8"));
 }
 
+/**
+ * The text a tool returned, as the agent will read it (#91). Scanning JSON.stringify(...) would
+ * turn real newlines and tabs into `\n` / `\t`, hiding values at line and field starts. Instead
+ * every string (and number) in the response is joined one per line, then the object keys, so
+ * line numbers match the first text field (usually `stdout` or the content).
+ */
+export function outputText(response: unknown): string {
+  const parts: string[] = [];
+  const keys: string[] = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") parts.push(v);
+    else if (typeof v === "number" || typeof v === "bigint") parts.push(String(v));
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        keys.push(k);
+        walk(x);
+      }
+    }
+  };
+  walk(response);
+  return [...parts, ...keys].join("\n");
+}
+
 function writtenText(tool: string, input: Record<string, unknown>): string {
   switch (tool) {
     case "Write": return str(input.content) ?? "";
@@ -125,8 +149,7 @@ export function handle(input: HookInput, deps: Deps): HookResult {
   } else if (event === "PostToolUse") {
     const skip = abs !== undefined && FILE_TOOLS.has(tool) && excluded(root, abs, show);
     if (!skip && input.tool_response !== undefined) {
-      const text = typeof input.tool_response === "string" ? input.tool_response : JSON.stringify(input.tool_response);
-      findings = scanText(text.slice(0, MAX_SCAN_BYTES));
+      findings = scanText(outputText(input.tool_response).slice(0, MAX_SCAN_BYTES));
     }
   } else {
     return {};

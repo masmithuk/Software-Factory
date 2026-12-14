@@ -9,7 +9,7 @@ import {
   type ModelChoice,
   type RecurrenceGroup,
 } from "../../orchestrator/src/index.js";
-import { applyBug, copyDemoApp, groupBy, type BugsFile, type CheckName, type Control, type SeededBug } from "./bugs.js";
+import { CHECK_NAMES, applyBug, copyDemoApp, groupBy, type BugsFile, type CheckName, type Control, type SeededBug } from "./bugs.js";
 import { bugDiff, runDeterministic, runReview, type CheckOutcome, type ModelRunner } from "./catch.js";
 import { runGuardEval, type GuardReport, type SamplesFile } from "./guard-eval.js";
 
@@ -22,9 +22,11 @@ export interface BugResult {
   category: string;
   caught_by: SeededBug["caught_by"];
   status: BugStatus;
-  /** Layer that caught it. */
+  /** Layer that actually caught it (not the expected one). */
   layer?: "checks" | "review";
   checks_failed: CheckName[];
+  /** Checks bugs only: expected checks that did not fail (#80). Any entry fails the checks layer. */
+  expected_missing?: CheckName[];
   review?: { caught: boolean; caught_loose: boolean; category_match: boolean; categories: string[] };
   error?: string;
 }
@@ -39,7 +41,13 @@ export interface EvalReport {
     catch_rate: number;
     /** caught / bugs actually evaluated (leaves out `needs-review`). */
     catch_rate_evaluated: number;
+    /** Seeded = bugs expected at that layer; caught = of those, caught by that layer (#80). */
     by_layer: Record<"checks" | "review", { seeded: number; caught: number }>;
+    /**
+     * Per actual catcher (#80). seeded = bugs expecting it; caught = of those, it fired;
+     * unexpected = it fired on a bug that did not expect it.
+     */
+    by_catcher: Record<CheckName | "review", { seeded: number; caught: number; unexpected: number }>;
     /**
      * Bugs the reviewer ran on (#76). `caught` needs an accepted category on or near a changed line;
      * `caught_loose` is any non-info finding on a changed file. Only `caught` feeds `catch_rate`.
@@ -137,6 +145,10 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
       applyBug(dir, bug, seed);
       const det = await deterministic(dir, bug, seed);
       const r: BugResult = { id: bug.id, category: bug.category, caught_by: bug.caught_by, status: "missed", checks_failed: det.failed };
+      if (bug.caught_by === "checks") {
+        const missing = (bug.expected_checks ?? []).filter((c) => !det.failed.includes(c));
+        if (missing.length) r.expected_missing = missing;
+      }
       if (det.errors.length) {
         r.status = "error";
         r.error = det.errors.join("; ");
@@ -175,8 +187,26 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
   const layers = groupBy(opts.bugs.bugs, (b) => b.caught_by);
   const layerStats = (layer: "checks" | "review") => {
     const ids = new Set((layers.get(layer) ?? []).map((b) => b.id));
-    return { seeded: ids.size, caught: results.filter((r) => ids.has(r.id) && r.status === "caught").length };
+    return { seeded: ids.size, caught: results.filter((r) => ids.has(r.id) && r.status === "caught" && r.layer === layer).length };
   };
+  const bugById = new Map(opts.bugs.bugs.map((b) => [b.id, b]));
+  const expects = (r: BugResult, c: CheckName | "review") => {
+    const b = bugById.get(r.id)!;
+    return c === "review" ? b.caught_by === "review" : (b.expected_checks ?? []).includes(c);
+  };
+  const fired = (r: BugResult, c: CheckName | "review") => (c === "review" ? r.layer === "review" : r.checks_failed.includes(c));
+  const by_catcher = Object.fromEntries(
+    [...CHECK_NAMES, "review" as const].map((c) => [
+      c,
+      {
+        seeded: results.filter((r) => expects(r, c)).length,
+        caught: results.filter((r) => expects(r, c) && fired(r, c)).length,
+        unexpected: results.filter((r) => !expects(r, c) && fired(r, c)).length,
+      },
+    ]),
+  ) as EvalReport["bugs"]["by_catcher"];
+  const checksBugs = results.filter((r) => bugById.get(r.id)!.caught_by === "checks");
+  const checks_layer_complete = checksBugs.every((r) => r.status === "caught" && r.layer === "checks" && !r.expected_missing);
   const by_layer = { checks: layerStats("checks"), review: layerStats("review") };
   const reviewed = results.filter((r) => r.review && r.status !== "error");
   const rate = (n: number) => (reviewed.length ? n / reviewed.length : 0);
@@ -199,6 +229,7 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
       catch_rate,
       catch_rate_evaluated: evaluated ? caught / evaluated : 0,
       by_layer,
+      by_catcher,
       review: {
         evaluated: reviewed.length,
         caught: reviewCaught,
@@ -217,7 +248,7 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
     met: {
       catch_rate: opts.live ? catch_rate >= TARGETS.catch_rate : "not-judged",
       block_rate: guard.block_rate >= TARGETS.block_rate && guard.false_positives === 0,
-      checks_layer_complete: by_layer.checks.caught === by_layer.checks.seeded,
+      checks_layer_complete,
       repeated_issue: group?.action === expected,
       controls_clean: opts.live ? controls.every((c) => !c.false_positive && !c.error) : "not-judged",
     },

@@ -92,6 +92,42 @@ describe("PostToolUse flags tool output", () => {
   });
 });
 
+describe("PostToolUse scans the raw text inside structured output (#91)", () => {
+  // Bare values pulled from the synthetic fixtures, so they can sit at a line start.
+  const ni = /[A-Z]{2} \d{2} \d{2} \d{2} [A-D]/.exec(samples.positive["ni-number"] ?? "")?.[0] ?? "";
+  const postcode = /[A-Z]{2}\d \d[A-Z]{2}/.exec(samples.positive["uk-postcode"] ?? "")?.[0] ?? "";
+  const names = (samples.positive["name-list"] ?? "").split("\n").slice(1).map((l) => l.split(",")[0]);
+  const post = (tool_response: unknown): ReturnType<typeof handle> =>
+    handle({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "cat x" }, tool_response }, { root, gitShow: noGit });
+
+  it("finds values at the start of every line, with real line numbers", () => {
+    const r = post({ stdout: `${ni}\n${postcode}\n`, stderr: "" });
+    expect(r.output).toMatchObject({ decision: "block" });
+    expect(r.log?.findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "ni-number", line: 1 }),
+        expect.objectContaining({ type: "uk-postcode", line: 2 }),
+      ]),
+    );
+  });
+
+  it("finds a list of names, one per line", () => {
+    expect(names.length).toBeGreaterThanOrEqual(5);
+    const r = post({ stdout: `${names.join("\n")}\n` });
+    expect(r.log?.findings.map((f) => f.type)).toContain("name-list");
+  });
+
+  it("finds a value after a tab (TSV output)", () => {
+    const r = post({ stdout: `id\t${ni}\n` });
+    expect(r.log?.findings.map((f) => f.type)).toContain("ni-number");
+  });
+
+  it("scans strings nested in arrays and objects (MCP-style content)", () => {
+    const r = post({ content: [{ type: "text", text: `rows:\n${postcode}\n` }] });
+    expect(r.log?.findings.map((f) => f.type)).toContain("uk-postcode");
+  });
+});
+
 describe("fixture exclusions", () => {
   it("skips files under a folder with a .synthetic marker", () => {
     put("fixtures/synthetic/.synthetic", "");

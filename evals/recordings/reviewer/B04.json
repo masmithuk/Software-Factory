@@ -1,0 +1,30 @@
+{
+  "work_item": "#19",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": [
+    "demo-app/src/lib/applications.ts"
+  ],
+  "findings": [
+    {
+      "id": "R1",
+      "severity": "major",
+      "file": "demo-app/src/lib/applications.ts",
+      "line": 9,
+      "category": "type-any",
+      "message": "`parseApplications` now takes and returns `any`, so callers lose the `Application` type and invalid rows are no longer caught by the compiler.",
+      "suggestion": "Keep `data: unknown` and the `Application[]` return type.",
+      "fingerprint_candidate": {
+        "category": "type-any",
+        "detail": "Function signature widened to any, dropping type safety",
+        "area": "demo-app",
+        "paths": [
+          "demo-app/src/lib/applications.ts"
+        ],
+        "source": "review",
+        "date": "2026-12-14"
+      }
+    }
+  ]
+}

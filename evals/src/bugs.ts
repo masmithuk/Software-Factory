@@ -24,12 +24,22 @@ export interface SeededBug {
   area: string;
   caught_by: CatchLayer;
   expected_checks?: CheckName[];
+  /** Review only: categories that count as catching this bug (#76). Defaults to `[category]`. */
+  review_categories?: Category[];
+  edits: Edit[];
+}
+
+/** A clean change: nothing should block it (#76). */
+export interface Control {
+  id: string;
+  title: string;
   edits: Edit[];
 }
 
 export interface BugsFile {
   repeated_issue: { category: Category; area: string; expected_action: string };
   bugs: SeededBug[];
+  controls?: Control[];
 }
 
 const PLACEHOLDER = /\{\{(SAMPLE:([a-z-]+)|FAKE_SECRET)\}\}/g;
@@ -56,19 +66,33 @@ export function validateBugs(file: BugsFile, demoApp: string): string[] {
     ids.add(b.id);
     if (!(CATEGORIES as readonly string[]).includes(b.category)) errors.push(`${b.id}: unknown category ${b.category}`);
     if (b.caught_by === "checks" && !b.expected_checks?.length) errors.push(`${b.id}: checks bugs need expected_checks`);
+    for (const c of b.review_categories ?? []) {
+      if (!(CATEGORIES as readonly string[]).includes(c)) errors.push(`${b.id}: unknown review category ${c}`);
+    }
     for (const c of b.expected_checks ?? []) {
       if (!(CHECK_NAMES as readonly string[]).includes(c)) errors.push(`${b.id}: unknown check ${c}`);
     }
-    if (!b.edits.length) errors.push(`${b.id}: no edits`);
-    for (const e of b.edits) {
-      const path = join(demoApp, e.file);
-      if (!existsSync(path)) {
-        errors.push(`${b.id}: ${e.file} does not exist`);
-        continue;
-      }
-      const count = readFileSync(path, "utf8").split(e.find).length - 1;
-      if (count !== 1) errors.push(`${b.id}: find text matches ${count} times in ${e.file} (needs exactly 1)`);
+    errors.push(...editErrors(b, demoApp));
+  }
+  for (const c of file.controls ?? []) {
+    if (ids.has(c.id)) errors.push(`${c.id}: duplicate id`);
+    ids.add(c.id);
+    errors.push(...editErrors(c, demoApp));
+  }
+  return errors;
+}
+
+function editErrors(b: { id: string; edits: Edit[] }, demoApp: string): string[] {
+  const errors: string[] = [];
+  if (!b.edits.length) errors.push(`${b.id}: no edits`);
+  for (const e of b.edits) {
+    const path = join(demoApp, e.file);
+    if (!existsSync(path)) {
+      errors.push(`${b.id}: ${e.file} does not exist`);
+      continue;
     }
+    const count = readFileSync(path, "utf8").split(e.find).length - 1;
+    if (count !== 1) errors.push(`${b.id}: find text matches ${count} times in ${e.file} (needs exactly 1)`);
   }
   return errors;
 }

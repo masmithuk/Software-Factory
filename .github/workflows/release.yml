@@ -1,0 +1,85 @@
+# Release gate (#67, design §13–14). Pushing a version tag runs the live eval: the model reviewer
+# on every seeded review bug, against demo-app. The GitHub release is created only if it passes
+# (catch rate ≥ 80%, guard 100%, checks layer complete, repeated issue reaches prevention, controls
+# clean), with the eval report attached. Spends tokens: one reviewer call per review bug and control.
+#
+# Needs the repo secret CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token`). Never commit it.
+# The refreshed reviewer recordings are uploaded as an artifact; commit them in a PR if they changed.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CLAUDE_CODE_VERSION: 2.1.346
+
+jobs:
+  release-eval:
+    name: live-eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix demo-app
+      - name: Install Claude Code
+        run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      - name: Live eval with the release gate
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::Add the CLAUDE_CODE_OAUTH_TOKEN repo secret: a release needs the live eval."
+            exit 1
+          fi
+          npm run eval:release -w evals
+      - name: Keep the report
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/eval"
+          if [ -f evals/results/latest.json ]; then cp evals/results/latest.json "$RUNNER_TEMP/eval/evals-latest.json"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-eval
+          path: |
+            ${{ runner.temp }}/eval/evals-latest.json
+            evals/recordings/reviewer/
+          if-no-files-found: ignore
+
+  release:
+    name: create-release
+    needs: release-eval
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-eval
+          path: eval
+      - name: Create the release with the eval report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          report=$(find eval -name evals-latest.json | head -1)
+          if [ -z "$report" ]; then echo "::error::No eval report; not releasing."; exit 1; fi
+          cp "$report" evals-latest.json
+          gh release create "$TAG" evals-latest.json --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG" --notes "Live eval passed the release gate (design §13–14). Report attached: evals-latest.json."

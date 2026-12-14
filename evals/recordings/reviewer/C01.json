@@ -1,0 +1,10 @@
+{
+  "work_item": "#19",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": [
+    "demo-app/src/lib/applications.ts"
+  ],
+  "findings": []
+}

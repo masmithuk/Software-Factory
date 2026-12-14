@@ -66,7 +66,36 @@ describe("tier checklists", () => {
     const items = (t: keyof typeof CHECKLISTS) => checklist(t).split("\n").filter((l) => l.startsWith("- [ ]")).length;
     expect(items("low")).toBeLessThan(items("medium"));
     expect(items("high")).toBeGreaterThan(items("medium"));
-    expect(checklist("high")).toContain(checklist("medium"));
+  });
+
+  // #86: check high.md itself, not the medium+high join (which contains medium by construction).
+  it("high.md adds its own access and change-safety items", () => {
+    const own = readFileSync(CHECKLIST_DIR + "high.md", "utf8");
+    const items = own.split("\n").filter((l) => l.startsWith("- [ ]"));
+    expect(items.length).toBeGreaterThanOrEqual(6);
+    expect(own).toMatch(/- \[ \] Authentication and authorisation checks .*fail closed/);
+    expect(own).toMatch(/- \[ \] Migrations can be rolled back/);
+    expect(own).toMatch(/- \[ \] Infrastructure or permission changes grant the least access/);
+  });
+
+  it("every category named in the checklists and the reviewer prompt is in the schema enum", () => {
+    const schema = JSON.parse(readFileSync(here("../schemas/common.schema.json"), "utf8")) as {
+      definitions: { category: { enum: string[] } };
+    };
+    const allowed = new Set(schema.definitions.category.enum);
+    // "→ `cat` or `cat2` (use `blocking` if …)": the categories come before any parenthetical note.
+    const named = (text: string) =>
+      [...text.matchAll(/→ ([^\n(]*)/g)].flatMap((m) => [...m[1]!.matchAll(/`([^`]+)`/g)].map((c) => c[1]!));
+    for (const f of new Set(Object.values(CHECKLISTS).flat())) {
+      const cats = named(readFileSync(CHECKLIST_DIR + f, "utf8"));
+      expect(cats.length, f).toBeGreaterThan(0);
+      for (const c of cats) expect(allowed, `${f}: ${c}`).toContain(c);
+    }
+    const reviewer = readFileSync(here("../../plugins/factory-core/agents/reviewer.md"), "utf8");
+    const line = reviewer.split("\n").find((l) => l.startsWith("`categories`:"));
+    expect(line).toBeDefined();
+    const listed = line!.replace(/^`categories`:\s*/, "").split(".")[0]!.split(",").map((s) => s.trim());
+    expect([...listed].sort()).toEqual([...allowed].sort());
   });
 });
 

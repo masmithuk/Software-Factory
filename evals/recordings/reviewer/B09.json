@@ -1,0 +1,30 @@
+{
+  "work_item": "#19",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": [
+    "demo-app/src/app/page.tsx"
+  ],
+  "findings": [
+    {
+      "id": "R1",
+      "severity": "major",
+      "file": "demo-app/src/app/page.tsx",
+      "line": 26,
+      "category": "a11y-label",
+      "message": "Every table link now reads \"View\", so screen-reader users hear a list of identical links with no indication of which application each opens.",
+      "suggestion": "Keep the reference as the link text, or add visually hidden text naming the application.",
+      "fingerprint_candidate": {
+        "category": "a11y-label",
+        "detail": "Repeated link text without accessible context",
+        "area": "demo-app",
+        "paths": [
+          "demo-app/src/app/page.tsx"
+        ],
+        "source": "review",
+        "date": "2026-12-14"
+      }
+    }
+  ]
+}

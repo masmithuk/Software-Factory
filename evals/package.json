@@ -2,12 +2,13 @@
   "name": "@software-factory/evals",
   "version": "0.1.0",
   "private": true,
-  "description": "Seeded bugs, planted data samples and the eval runner (#19, design §14).",
+  "description": "Seeded bugs, planted data samples and the eval runner (#19, design \u00a714).",
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "eval": "vitest run --config vitest.eval.config.ts"
+    "eval": "vitest run --config vitest.eval.config.ts",
+    "eval:release": "EVAL_LIVE=1 EVAL_RELEASE=1 vitest run --config vitest.eval.config.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

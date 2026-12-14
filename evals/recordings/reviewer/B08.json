@@ -1,0 +1,30 @@
+{
+  "work_item": "#19",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": [
+    "demo-app/src/app/applications/[id]/page.tsx"
+  ],
+  "findings": [
+    {
+      "id": "R1",
+      "severity": "blocking",
+      "file": "demo-app/src/app/applications/[id]/page.tsx",
+      "line": 41,
+      "category": "injection",
+      "message": "Summary values are rendered with `dangerouslySetInnerHTML`, so any HTML in application data is injected into the page.",
+      "suggestion": "Render `{value}` as text; React escapes it.",
+      "fingerprint_candidate": {
+        "category": "injection",
+        "detail": "Untrusted value rendered as raw HTML",
+        "area": "demo-app",
+        "paths": [
+          "demo-app/src/app/applications/[id]/page.tsx"
+        ],
+        "source": "review",
+        "date": "2026-12-14"
+      }
+    }
+  ]
+}

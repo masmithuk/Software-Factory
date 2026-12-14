@@ -1,0 +1,31 @@
+{
+  "work_item": "#19",
+  "reviewer": "reviewer-lite",
+  "model": "sonnet",
+  "risk_tier": "medium",
+  "files_reviewed": [
+    "demo-app/test/api.test.ts"
+  ],
+  "findings": [
+    {
+      "id": "R1",
+      "severity": "major",
+      "file": "demo-app/test/api.test.ts",
+      "line": 35,
+      "end_line": 39,
+      "category": "flaky-timing",
+      "message": "New test asserts `listApplications()` finishes within 50 ms of wall-clock time, which will fail intermittently on a slow or busy CI runner.",
+      "suggestion": "Remove the timing assertion; measure performance outside the unit tests if needed.",
+      "fingerprint_candidate": {
+        "category": "flaky-timing",
+        "detail": "Test depends on wall-clock timing",
+        "area": "demo-app",
+        "paths": [
+          "demo-app/test/api.test.ts"
+        ],
+        "source": "review",
+        "date": "2026-12-14"
+      }
+    }
+  ]
+}

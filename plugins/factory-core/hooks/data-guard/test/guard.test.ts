@@ -306,6 +306,53 @@ describe("clearance file", () => {
   });
 });
 
+describe("file paths are scanned and redacted (#95)", () => {
+  const email = /\S+@\S+/.exec(samples.positive["email"] ?? "")?.[0] ?? "";
+  const ni = (/[A-Z]{2} \d{2} \d{2} \d{2} [A-D]/.exec(samples.positive["ni-number"] ?? "")?.[0] ?? "").replace(/ /g, "");
+  const phone = samples.positive["uk-phone"] ?? "";
+
+  it("never logs a path holding personal data, and says it was redacted", () => {
+    const file = put(`exports/${email}.csv`, `${phone}\n`);
+    const r = handle(pre("Read", { file_path: file }), { root, gitShow: noGit });
+    expect(denied(r)).toBe(true);
+    expect(r.log?.path).toBe(`${join(root, "exports")}/<redacted: email>`);
+    expect(JSON.stringify(r.log)).not.toContain(email);
+    expect(JSON.stringify(r.output)).not.toContain(email);
+    expect(r.log?.findings.map((f) => f.type)).toEqual(expect.arrayContaining(["email-in-path", "uk-phone"]));
+  });
+
+  it("flags a path holding personal data even when the content is clean", () => {
+    const file = put(`exports/${email}.csv`, CLEAN);
+    const r = handle(pre("Read", { file_path: file }), { root, gitShow: noGit });
+    expect(denied(r)).toBe(true);
+    expect(r.log?.findings).toEqual([{ type: "email-in-path", confidence: "high", line: 0 }]);
+  });
+
+  it("redacts a folder name holding personal data, and paths in PostToolUse and Write logs", () => {
+    const file = put(`people/${ni}/notes.txt`, CLEAN);
+    for (const input of [
+      pre("Read", { file_path: file }),
+      pre("Write", { file_path: file, content: LIVE }),
+      { hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: file }, tool_response: LIVE },
+    ]) {
+      const r = handle(input, { root, gitShow: noGit });
+      expect(r.log?.path).toBe(`${join(root, "people")}/<redacted: ni-number>/notes.txt`);
+      expect(JSON.stringify(r)).not.toContain(ni);
+    }
+  });
+
+  it("logs clean paths as they are", () => {
+    const file = put("data/users.txt", LIVE);
+    expect(handle(pre("Read", { file_path: file }), { root, gitShow: noGit }).log?.path).toBe(file);
+  });
+
+  it("leaves synthetic fixture folders alone", () => {
+    put("fixtures/synthetic/.synthetic", "");
+    const file = put(`fixtures/synthetic/${email}.csv`, CLEAN);
+    expect(handle(pre("Read", { file_path: file }), { root, gitShow: noGit })).toEqual({});
+  });
+});
+
 describe("logging and CLI", () => {
   it("logs findings to .factory/data-guard.log without matched values", () => {
     const r = handle(pre("Read", { file_path: put("data/users.txt", LIVE) }), { root, gitShow: noGit, now: () => new Date(0) });

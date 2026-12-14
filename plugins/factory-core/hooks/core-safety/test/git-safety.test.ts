@@ -74,3 +74,47 @@ describe("gitSafety allows", () => {
     expect(gitSafety({ tool_name: "Write", tool_input: { content: "git push --force" } }).decision).toBe("allow");
   });
 });
+
+// #88: the data guard trusts origin's refs, so agents must not be able to move them locally.
+describe("gitSafety blocks forging the default-branch refs (#88)", () => {
+  it.each([
+    "git update-ref refs/remotes/origin/HEAD HEAD",
+    "git update-ref refs/remotes/origin/main HEAD",
+    "git update-ref refs/heads/feat/x HEAD",
+    "git symbolic-ref refs/remotes/origin/HEAD refs/heads/feat/x",
+    "git symbolic-ref -d refs/remotes/origin/HEAD",
+    "git remote set-head origin feat/x",
+    "git remote set-url origin /tmp/evil",
+    "git remote add evil /tmp/evil",
+    "git remote rename origin old",
+    "git config remote.origin.url /tmp/evil",
+    "git config --add remote.origin.fetch +refs/heads/x:refs/remotes/origin/main",
+    "git config url./tmp/evil.insteadOf https://github.com/",
+    "git config include.path /tmp/evil.cfg",
+    "git -c remote.origin.url=/tmp/evil fetch origin",
+    "git fetch origin feat/x:refs/remotes/origin/main",
+    "git fetch origin +feat/x:main",
+    "git fetch --refmap=+refs/heads/*:refs/remotes/origin/* origin",
+    "git pull origin feat/x:refs/remotes/origin/main",
+    "git push . HEAD:refs/remotes/origin/main",
+    "git push origin HEAD:refs/remotes/origin/main",
+    "git replace abc123 def456",
+  ])("%s", (cmd) => {
+    expect(run(cmd)).toBe("block");
+  });
+
+  it.each([
+    "git symbolic-ref HEAD",
+    "git symbolic-ref --short refs/remotes/origin/HEAD",
+    "git fetch origin",
+    "git fetch -q origin main",
+    "git pull --rebase origin main",
+    "git remote -v",
+    "git remote show origin",
+    "git config --get remote.origin.url",
+    "git config user.name Test",
+    "git replace -l",
+  ])("still allows %s", (cmd) => {
+    expect(run(cmd)).toBe("allow");
+  });
+});

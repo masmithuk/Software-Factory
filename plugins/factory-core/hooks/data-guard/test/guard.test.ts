@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { handle, writeLog, type HookInput } from "../src/guard.js";
+import { MAX_SCAN_BYTES, handle, writeLog, type HookInput } from "../src/guard.js";
 import { parseClearance, globToRegExp, type GitShow } from "../src/exclusions.js";
 
 const samples = JSON.parse(
@@ -125,6 +125,34 @@ describe("PostToolUse scans the raw text inside structured output (#91)", () => 
   it("scans strings nested in arrays and objects (MCP-style content)", () => {
     const r = post({ content: [{ type: "text", text: `rows:\n${postcode}\n` }] });
     expect(r.log?.findings.map((f) => f.type)).toContain("uk-postcode");
+  });
+});
+
+describe("PostToolUse treats output it cannot fully scan as real (#93)", () => {
+  it("blocks output larger than the scan limit, even when the live data is past the limit", () => {
+    const tail = `${samples.positive["ni-number"]}\n${samples.positive["uk-postcode"]}\n`;
+    const r = handle(
+      { hook_event_name: "PostToolUse", tool_name: "WebFetch", tool_input: {}, tool_response: `${"x".repeat(MAX_SCAN_BYTES)}\n${tail}` },
+      { root, gitShow: noGit },
+    );
+    expect(r.output).toMatchObject({ decision: "block" });
+    expect(r.log?.findings).toContainEqual({ type: "output-too-large-to-scan", confidence: "uncertain", line: 0 });
+  });
+
+  it("counts bytes, not characters, against the limit", () => {
+    const r = handle(
+      { hook_event_name: "PostToolUse", tool_name: "WebFetch", tool_input: {}, tool_response: "é".repeat(MAX_SCAN_BYTES / 2 + 1) },
+      { root, gitShow: noGit },
+    );
+    expect(r.log?.findings.map((f) => f.type)).toEqual(["output-too-large-to-scan"]);
+  });
+
+  it("still allows clean output under the limit", () => {
+    const r = handle(
+      { hook_event_name: "PostToolUse", tool_name: "WebFetch", tool_input: {}, tool_response: "x".repeat(MAX_SCAN_BYTES - 1) },
+      { root, gitShow: noGit },
+    );
+    expect(r).toEqual({});
   });
 });
 

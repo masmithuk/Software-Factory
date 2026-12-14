@@ -3,7 +3,7 @@
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { MEDIA_EXTENSIONS, scanText } from "./detectors.js";
-import { CLEARANCE_FILE, LOG_FILE, clearedGlobs, gitShow, inSyntheticFolder, isCleared, isProtected, } from "./exclusions.js";
+import { CLEARANCE_FILE, LOG_FILE, clearedGlobs, gitShow, inSyntheticFolder, isCleared, isProtected, toRepoPath, } from "./exclusions.js";
 import { shellReads } from "./shell-reads.js";
 export const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 /** Limits for walking a folder a search would read (#92). Past them: uncertain, so blocked. */
@@ -133,6 +133,33 @@ function scanTargets(targets, isExcluded) {
     }
     return [];
 }
+/**
+ * Scans a file path for personal data (#95): exports are often named after a person or an
+ * identifier, and the path is logged and posted in escalation issues. Only the part inside the
+ * project is scanned (folders above it are the user's own layout). Each segment holding a match
+ * becomes `<redacted: type>`; findings are reported as `<type>-in-path`.
+ */
+export function redactPath(root, path) {
+    const abs = isAbsolute(path) ? path : resolve(root, path);
+    const rel = toRepoPath(root, abs);
+    // Keep the prefix outside the project as given; scan the rest segment by segment.
+    const keep = rel !== null && path.endsWith(rel) ? path.length - rel.length : 0;
+    const findings = [];
+    const segments = path.slice(keep).split(/(?<=[/\\])/);
+    const redacted = segments.map((seg) => {
+        const sep = /[/\\]$/.test(seg) ? seg.slice(-1) : "";
+        const name = sep ? seg.slice(0, -1) : seg;
+        const types = [...new Set(scanText(name).map((f) => f.type))];
+        if (types.length === 0)
+            return seg;
+        for (const t of types) {
+            if (!findings.some((f) => f.type === `${t}-in-path`))
+                findings.push({ type: `${t}-in-path`, confidence: "high", line: 0 });
+        }
+        return `<redacted: ${types.join(", ")}>${sep}`;
+    });
+    return { path: path.slice(0, keep) + redacted.join(""), findings };
+}
 function writtenText(tool, input) {
     switch (tool) {
         case "Write": return str(input.content) ?? "";
@@ -219,17 +246,23 @@ export function handle(input, deps) {
     else {
         return {};
     }
+    // The path is free text from the agent: scan it, and never log or repeat it unredacted (#95).
+    const scrubbed = path !== undefined && !(abs !== undefined && isExcluded(abs)) ? redactPath(root, path) : undefined;
+    if (scrubbed?.findings.length && !findings.some((f) => f.type === "protected-file")) {
+        findings = [...scrubbed.findings, ...findings];
+    }
+    const shownPath = scrubbed?.path ?? path;
     if (findings.length === 0)
         return {};
     const where = event === "PostToolUse" ? `the output of ${tool}`
         : tool === "Bash" || tool === "Grep" ? `the ${tool} input or the files it would read`
-            : abs ? path : `the ${tool} input`;
+            : abs ? shownPath : `the ${tool} input`;
     reason ||= `Live-data guard: possible real personal data in ${where}: ${describe(findings)}. ${ADVICE}`;
     const log = {
         ts: (deps.now ?? (() => new Date()))().toISOString(),
         event,
         tool,
-        ...(path ? { path } : {}),
+        ...(shownPath ? { path: shownPath } : {}),
         findings,
         action: "blocked",
         escalate: true,

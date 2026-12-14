@@ -1,0 +1,11 @@
+{
+  "extraKnownMarketplaces": {
+    "software-factory": {
+      "source": { "source": "github", "repo": "masmithuk/software-factory", "ref": "v0.1.0" },
+      "autoUpdate": false
+    }
+  },
+  "enabledPlugins": {
+    "factory-core@software-factory": true
+  }
+}

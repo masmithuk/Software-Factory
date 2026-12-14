@@ -56,6 +56,45 @@ describe("template", () => {
   });
 });
 
+// #81: the template is what app teams read, so its comments must say what the settings do.
+// Behaviour itself is tested in state.test.ts (guards always block; on_data_guard: false ignored)
+// and in the core-safety hook (risk.paths.high are protected paths, ADR 0011).
+describe("template comments (#81)", () => {
+  /** The comment that explains `key`: comment lines directly above it plus its inline comment. */
+  async function commentFor(key: string): Promise<string> {
+    const lines = (await readFile(TEMPLATE, "utf8")).split("\n");
+    const at = lines.findIndex((l) => new RegExp(`^\\s*${key}:`).test(l));
+    if (at < 0) throw new Error(`${key} not in template`);
+    const above: string[] = [];
+    for (let i = at - 1; i >= 0 && /^\s*#/.test(lines[i]!); i--) above.unshift(lines[i]!);
+    const inline = /#(.*)$/.exec(lines[at]!)?.[1] ?? "";
+    return [...above, inline].join(" ").toLowerCase();
+  }
+
+  it("escalation is described as notification only, not as what stops the factory", async () => {
+    const c = await commentFor("escalation");
+    expect(c).toMatch(/notif/);
+    expect(c).not.toMatch(/when the factory stops/);
+    expect(c).toMatch(/always (block|stop)/);
+  });
+
+  it("on_data_guard says it is always on and false is ignored", async () => {
+    const c = await commentFor("on_data_guard");
+    expect(c).toMatch(/always on/);
+    expect(c).toMatch(/false is ignored/);
+  });
+
+  it("on_cost_cap says false only skips the notification", async () => {
+    expect(await commentFor("on_cost_cap")).toMatch(/still blocks/);
+  });
+
+  it("risk.paths.high says its globs are protected paths that need a high-tier work item", async () => {
+    const c = await commentFor("high");
+    expect(c).toMatch(/protected/);
+    expect(c).toMatch(/high-tier work item/);
+  });
+});
+
 describe("validation errors", () => {
   it("names the field, what was expected and what was found", () => {
     expect(issuesOf({ edition: "pro" })).toEqual([

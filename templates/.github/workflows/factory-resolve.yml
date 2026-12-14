@@ -11,6 +11,7 @@
 #
 # Setup: copy this file to .github/workflows/factory-resolve.yml, set the `# per-repo` lines, and create
 # the labels above. Lines ending `# per-repo` are the only ones that differ between repos (a test checks).
+# FACTORY_REF must be a factory release tag (vX.Y.Z) or commit SHA, never a branch (#82).
 name: Factory resolve
 
 on:
@@ -29,7 +30,7 @@ concurrency:
 
 env:
   FACTORY_REPO: masmithuk/software-factory      # per-repo
-  FACTORY_REF: main                             # per-repo: pin a release tag or commit SHA
+  FACTORY_REF: v0.1.0                           # per-repo: a release tag or commit SHA, never a branch
   STATE_DIR: .factory/state                     # per-repo: where work-item state lives
   FACTORY_LOGINS: ""                            # per-repo: comma-separated accounts the factory acts as
 

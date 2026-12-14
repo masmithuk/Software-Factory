@@ -24,6 +24,7 @@ work-item state.
 - Branch `docs/knowledge-<date>`. Never push to `main`.
 
 ## Steps
+0. **Check the cost cap before anything else.** Run `node orchestrator/dist/src/bin/usage.js check --task <id> .` (build it first with `npm run build -w orchestrator` if `dist/` is missing), where `<id>` is the work item (the `#n` the orchestrator gave you). If it exits non-zero, the item is at or over `caps.max_tokens_per_task`, or the usage log can't be read: send its event to the orchestrator and stop. Don't run the rest of this skill (#116, design §11). The `cost-cap` hook also blocks any subagent dispatch over the cap; if it blocks you, do the same.
 1. You need from the orchestrator: work item (`#n`), today's date (`YYYY-MM-DD`),
    the named owner, your model, and the risk result (normally tier `low` because only `knowledge/` changes).
 2. Build the orchestrator: `npm run build -w orchestrator`.

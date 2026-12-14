@@ -9,6 +9,7 @@ One reviewer subagent per change (ADR 0006). The reviewer must never see the aut
 
 ## Steps
 
+0. **Check the cost cap.** Run `node orchestrator/dist/src/bin/usage.js check --task <id> .` (build it first with `npm run build -w orchestrator` if `dist/` is missing), where `<id>` is the work item (`id` in `.factory/state/work-item.json`). If it exits non-zero, the item is at or over `caps.max_tokens_per_task`, or the usage log can't be read: send its event to the orchestrator and stop. Don't run the rest of this skill (#116, design §11). The `cost-cap` hook also blocks any subagent dispatch over the cap; if it blocks you, do the same.
 1. **Get the tier.** Read `risk_tier` from `.factory/state/work-item.json` (written by the orchestrator). If it is missing, use `medium` (design §6). Never pick a lower tier yourself.
 2. **Get the diff.** Run `git diff --no-color <base>...HEAD`, where `<base>` is the PR's base branch. Use plain `git diff`, not `git log -p` or `format-patch`: they include commit messages, which are author reasoning.
    After a fix round, if the work item has `rereview_files`, pass the diff through `rereviewDiff(diff, rereview_files)` (`orchestrator/src/fix.ts`). The orchestrator builds that list from git (what the fix commits really changed) plus the files of still-open blocking findings, never from the fixer's own list (#11, #78, #79).
@@ -19,7 +20,7 @@ One reviewer subagent per change (ADR 0006). The reviewer must never see the aut
    | low | `low.md` |
    | medium | `medium.md` |
    | high | `high.md` (includes `medium.md`; pass both) |
-5. **Brief the `reviewer` subagent.** The prompt contains only these sections, in order: `work_item`, `risk_tier`, the checklist text, the untrusted-input rule, the changed-file list, and the diff. Do not add your plan, a summary of the change, the ticket text, or what you think it does. `buildReviewBrief` and `renderReviewPrompt` in `orchestrator/src/review.ts` produce this exact prompt.
+5. **Brief the `reviewer` subagent, after a fresh cap check.** Run step 0 again right before the dispatch; the last round may have spent the rest of the cap. The prompt contains only these sections, in order: `work_item`, `risk_tier`, the checklist text, the untrusted-input rule, the changed-file list, and the diff. Do not add your plan, a summary of the change, the ticket text, or what you think it does. `buildReviewBrief` and `renderReviewPrompt` in `orchestrator/src/review.ts` produce this exact prompt.
 6. **Hand over the result.** Pass the reviewer's reply unchanged to the orchestrator as a `review_done` event, with the risk result from step 3 as `risk`. Don't edit or filter findings. `parseReviewerOutput` rejects anything that doesn't match the contract, names a file outside the diff, or leaves a brief file out of `files_reviewed`. The gate runs the same checks itself, so a rejected reply stops the item; it never passes (#68).
 
 ## What happens next (not your job)

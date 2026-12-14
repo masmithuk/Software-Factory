@@ -13,6 +13,7 @@ import {
   type ClassifyRequest,
   type ClassifierRunner,
 } from "../src/fingerprints.js";
+import type { CapGuard } from "../src/usage.js";
 
 const request: ClassifyRequest = {
   work_item: "#10",
@@ -45,6 +46,8 @@ const goodOutput = {
 };
 
 const runnerReturning = (out: unknown): ClassifierRunner => async () => out;
+/** These tests are about classification, not the cap (#116 has its own tests). */
+const underCap: CapGuard = async () => ({ ok: true, total: 0, cap: 200_000 });
 
 describe("buildClassifierPrompt", () => {
   it("lists every fixed category and every failure id", () => {
@@ -70,12 +73,12 @@ describe("classifyFailures", () => {
     await classifyFailures(request, async ({ model }) => {
       seen = model;
       return goodOutput;
-    });
+    }, underCap);
     expect(seen).toBe("haiku");
   });
 
   it("builds fingerprints from valid output, taking paths/source/date from the request", async () => {
-    const r = await classifyFailures(request, runnerReturning(goodOutput));
+    const r = await classifyFailures(request, runnerReturning(goodOutput), underCap);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.fingerprints).toEqual([
@@ -102,19 +105,19 @@ describe("classifyFailures", () => {
 
   it("accepts JSON text output, including a fenced block", async () => {
     const text = "```json\n" + JSON.stringify(goodOutput) + "\n```";
-    const r = await classifyFailures(request, runnerReturning(text));
+    const r = await classifyFailures(request, runnerReturning(text), underCap);
     expect(r.ok).toBe(true);
   });
 
   it("rejects non-JSON output", async () => {
-    const r = await classifyFailures(request, runnerReturning("I think it is null-handling"));
+    const r = await classifyFailures(request, runnerReturning("I think it is null-handling"), underCap);
     expect(r.ok).toBe(false);
   });
 
   it("rejects a category outside the fixed list (never added automatically)", async () => {
     const bad = structuredClone(goodOutput);
     bad.classifications[0]!.category = "made-up";
-    const r = await classifyFailures(request, runnerReturning(bad));
+    const r = await classifyFailures(request, runnerReturning(bad), underCap);
     expect(r.ok).toBe(false);
     expect(CATEGORIES as readonly string[]).not.toContain("made-up");
   });
@@ -125,7 +128,7 @@ describe("classifyFailures", () => {
       classifications: [goodOutput.classifications[0]],
       unclassified: [{ failure_id: "C1", proposed_category: "i18n-string", rationale: "Hard-coded text." }],
     };
-    const r = await classifyFailures(request, runnerReturning(out));
+    const r = await classifyFailures(request, runnerReturning(out), underCap);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.fingerprints).toHaveLength(1);
@@ -141,7 +144,7 @@ describe("classifyFailures", () => {
       classifications: [goodOutput.classifications[0]],
       unclassified: [{ failure_id: "C1", proposed_category: "a11y-label", rationale: "x" }],
     };
-    const r = await classifyFailures(request, runnerReturning(out));
+    const r = await classifyFailures(request, runnerReturning(out), underCap);
     expect(r.ok).toBe(false);
   });
 
@@ -153,19 +156,19 @@ describe("classifyFailures", () => {
       classifications: [...goodOutput.classifications, { ...goodOutput.classifications[0]!, failure_id: "Z9" }],
     };
     for (const out of [missing, dup, invented]) {
-      expect((await classifyFailures(request, runnerReturning(out))).ok).toBe(false);
+      expect((await classifyFailures(request, runnerReturning(out), underCap)).ok).toBe(false);
     }
   });
 
   it("rejects output for a different work item", async () => {
-    const r = await classifyFailures(request, runnerReturning({ ...goodOutput, work_item: "#11" }));
+    const r = await classifyFailures(request, runnerReturning({ ...goodOutput, work_item: "#11" }), underCap);
     expect(r.ok).toBe(false);
   });
 
   it("reports a runner failure instead of throwing", async () => {
     const r = await classifyFailures(request, async () => {
       throw new Error("timeout");
-    });
+    }, underCap);
     expect(r).toEqual({ ok: false, errors: ["classifier run failed: timeout"] });
   });
 
@@ -174,7 +177,7 @@ describe("classifyFailures", () => {
     const r = await classifyFailures({ ...request, failures: [] }, async () => {
       called = true;
       return goodOutput;
-    });
+    }, underCap);
     expect(called).toBe(false);
     expect(r).toEqual({ ok: true, fingerprints: [], proposals: [] });
   });

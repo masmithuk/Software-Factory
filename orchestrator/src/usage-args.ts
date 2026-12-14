@@ -1,11 +1,29 @@
 // Argument parsing for `usage record` (#16). Kept apart from the bin so it can be tested.
 import { parseArgs } from "node:util";
-import type { UsageEntry } from "./contracts.js";
+import type { UsageEntry, WorkItemId } from "./contracts.js";
 
 export const USAGE_RECORD_HELP =
   "usage: usage record --task '#<n>' --stage <stage> --model <model> --input <n> --output <n> " +
   "--outcome <outcome> [--name <text>] [--cache-read <n>] [--cache-write <n>] [--context <a,b>] " +
   "[--cost-usd <x>] [repoRoot]";
+
+export const USAGE_CHECK_HELP = "usage: usage check --task '#<n>' [repoRoot]";
+
+export type ParsedCheck = { ok: true; work_item: WorkItemId; repoRoot?: string } | { ok: false; error: string };
+
+/** Parse `check` arguments (without the subcommand): the work item to check before a call (#71). */
+export function parseCheckArgs(argv: readonly string[]): ParsedCheck {
+  let values: Record<string, string | undefined>;
+  let positionals: string[];
+  try {
+    ({ values, positionals } = parseArgs({ args: [...argv], allowPositionals: true, options: { task: { type: "string" } } }));
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+  if (!values.task || !/^#[0-9]+$/.test(values.task)) return { ok: false, error: "--task must be a work-item id like '#71'" };
+  if (positionals.length > 1) return { ok: false, error: "at most one repoRoot" };
+  return { ok: true, work_item: values.task as WorkItemId, ...(positionals[0] ? { repoRoot: positionals[0] } : {}) };
+}
 
 export type ParsedRecord =
   | { ok: true; entry: UsageEntry; repoRoot?: string }
@@ -16,7 +34,7 @@ const REQUIRED = ["task", "stage", "model", "input", "output", "outcome"] as con
 /**
  * Parse `record` arguments (without the subcommand) into a usage entry.
  * `--task` is the work-item id the cap counts against; `--name` fills the entry's
- * free-text `task` field and defaults to the stage. The result is not yet checked
+ * `task` id (a short slug; the contract rejects free text, #75) and defaults to the stage. The result is not yet checked
  * against the contract: `recordUsage` does that, so the CLI and library share one check.
  */
 export function parseRecordArgs(argv: readonly string[], now: Date = new Date()): ParsedRecord {

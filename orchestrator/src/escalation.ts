@@ -189,6 +189,10 @@ function isoTime(ts: string): string {
   return Number.isNaN(d.getTime()) ? "unknown" : d.toISOString();
 }
 
+function isDataGuardNote(note: string): boolean {
+  return note.startsWith("data-guard:");
+}
+
 function historyTable(entries: HistoryEntry[], withNotes: boolean): string[] {
   if (!entries.length) return ["_No history recorded._"];
   const shown = entries.slice(-MAX_HISTORY_ROWS);
@@ -199,7 +203,8 @@ function historyTable(entries: HistoryEntry[], withNotes: boolean): string[] {
   ];
   for (const e of shown) {
     const row = [cell(e.at), cell(e.event), cell(`${e.from} → ${e.to}`)];
-    if (withNotes) row.push(e.note ? cell(e.note) : "");
+    // Items saved before #73 may still hold a data-guard detail in the note: never show it.
+    if (withNotes) row.push(!e.note ? "" : isDataGuardNote(e.note) ? "_withheld (data guard)_" : cell(e.note));
     lines.push(`| ${row.join(" | ")} |`);
   }
   return lines;

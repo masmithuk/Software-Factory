@@ -305,3 +305,45 @@ describe("escalate and the GitHub tracker", () => {
     expect(JSON.stringify(r)).not.toContain("test-token-not-real");
   });
 });
+
+// #73: the data guard's detail used to be copied into the history note, so a
+// later escalation (after a human resumed the item) printed it in the issue.
+describe("data-guard detail never reaches a later escalation via history (#73)", () => {
+  // Synthetic sentinel standing in for a matched value. Not real data.
+  const SENTINEL = "SYNTHETIC-SENTINEL-73-ZZQX";
+  const human = { by: { kind: "human" as const, login: "synthetic-maintainer" }, via: "label" as const, reason: "cleared" };
+
+  it("plan_ready → data-guard trip → resume → escalate: the issue body has no guard detail", () => {
+    const item = run(
+      [
+        { type: "plan_ready" },
+        { type: "guard_tripped", guard: "data-guard", detail: SENTINEL },
+        { type: "resume", to: "building", fix_rounds: "keep", resolution: human },
+        { type: "escalate", detail: "help" },
+      ],
+      cfg(),
+      "planned",
+    );
+    expect(item.blocked?.reason).toBe("manual");
+    const body = buildEscalationIssue(item)?.body ?? "";
+    expect(body.length).toBeGreaterThan(0);
+    expect(body).not.toContain(SENTINEL);
+  });
+
+  it("the work item's history never stores the guard detail", () => {
+    const item = run([{ type: "guard_tripped", guard: "data-guard", detail: SENTINEL }], cfg(), "building");
+    expect(JSON.stringify(item.history)).not.toContain(SENTINEL);
+    expect(item.history.at(-1)?.note).toMatch(/^data-guard: /);
+  });
+
+  it("withholds old-format data-guard notes already saved in history", () => {
+    const base = run([{ type: "escalate", detail: "help" }], cfg(), "building");
+    const legacy = {
+      ...base,
+      history: [{ at: NOW.toISOString(), event: "guard_tripped", from: "building", to: "blocked", note: `data-guard: ${SENTINEL}` } as const, ...base.history],
+    };
+    const body = buildEscalationIssue(legacy)?.body ?? "";
+    expect(body).toContain("help");
+    expect(body).not.toContain(SENTINEL);
+  });
+});

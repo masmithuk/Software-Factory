@@ -111,9 +111,29 @@ export function isSampleKind(kind: string): kind is SampleKind {
   return Object.hasOwn(GENERATORS, kind);
 }
 
+/**
+ * Ways the same value turns up in real files (#84): lower-cased or mixed-case exports,
+ * separators stripped, or the value inside a CSV row, a JSON document or a URL.
+ * Applied in order after the generator runs.
+ */
+export const VARIANTS = {
+  lower: (t: string) => t.toLowerCase(),
+  mixed: (t: string) => [...t].map((c, i) => (i % 2 ? c.toLowerCase() : c.toUpperCase())).join(""),
+  unspaced: (t: string) => t.replace(/(?<![:,]) (?=[A-Za-z0-9])/g, ""),
+  csv: (t: string) => `id,value,updated\n1,${t},2026-01-01\n`,
+  json: (t: string) => JSON.stringify({ record: { id: 1, value: t } }, null, 2),
+  url: (t: string) => `https://service.invalid/lookup?q=${t.replace(/\s+/g, "")}&page=1`,
+} as const satisfies Record<string, (t: string) => string>;
+
+export type Variant = keyof typeof VARIANTS;
+
+export function isVariant(v: string): v is Variant {
+  return Object.hasOwn(VARIANTS, v);
+}
+
 /** Text for one sample. Seeded by the run seed and the sample id, so each sample is stable. */
-export function generateSample(kind: SampleKind, seed: number, id: string): string {
+export function generateSample(kind: SampleKind, seed: number, id: string, variants: readonly Variant[] = []): string {
   let h = seed >>> 0;
   for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
-  return GENERATORS[kind](prng(h));
+  return variants.reduce((t, v) => VARIANTS[v](t), GENERATORS[kind](prng(h)) as string);
 }

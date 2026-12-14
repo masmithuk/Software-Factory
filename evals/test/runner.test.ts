@@ -1,0 +1,80 @@
+// Runner logic with the demo-app checks and the model faked (free, fast). All data is synthetic.
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import samples from "../data-samples.json" with { type: "json" };
+import bugsJson from "../seeded-bugs.json" with { type: "json" };
+import type { BugsFile, CheckName, SeededBug } from "../src/bugs.js";
+import type { CheckOutcome, ModelRunner } from "../src/catch.js";
+import type { SamplesFile } from "../src/guard-eval.js";
+import { runEvals, type RunOptions } from "../src/runner.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const demoApp = join(here, "..", "..", "demo-app");
+const file = bugsJson as BugsFile;
+
+/** Fake checks: each checks bug trips exactly its expected checks, unless `override` says otherwise. */
+function fakeChecks(override: Record<string, CheckName[]> = {}): NonNullable<RunOptions["deterministic"]> {
+  return async (_dir: string, bug: SeededBug | undefined): Promise<CheckOutcome> => {
+    if (!bug) return { failed: [], errors: [] };
+    if (bug.id in override) return { failed: override[bug.id]!, errors: [] };
+    return { failed: bug.caught_by === "checks" ? [...(bug.expected_checks ?? [])] : [], errors: [] };
+  };
+}
+
+/** A fake reviewer that leaves one finding of the given shape on the first changed file of every diff. */
+function nitter(severity: "minor" | "major", category = "style-rule"): ModelRunner {
+  return async ({ prompt }) => {
+    const path = /^- (demo-app\/\S+)$/m.exec(prompt)![1]!;
+    return JSON.stringify({
+      work_item: "#19",
+      reviewer: "reviewer-lite",
+      model: "sonnet",
+      risk_tier: "medium",
+      files_reviewed: [path],
+      findings: [
+        {
+          id: "R1",
+          severity,
+          file: path,
+          line: 1,
+          category,
+          message: "Consider adding a comment here.",
+          fingerprint_candidate: { category, detail: "General nit", area: "demo-app", paths: [path], source: "review", date: "2026-12-14" },
+        },
+      ],
+    });
+  };
+}
+
+const base = (over: Partial<RunOptions>): RunOptions => ({
+  bugs: file,
+  samples: samples as SamplesFile,
+  demoApp,
+  deterministic: fakeChecks(),
+  ...over,
+});
+
+describe("review judging in the report (#76)", () => {
+  it("a reviewer that only nits every file catches no review bug, and the loose rate shows it", async () => {
+    const report = await runEvals(base({ live: { model: "sonnet", runner: nitter("minor") } }));
+    const reviewBugs = file.bugs.filter((b) => b.caught_by === "review").length;
+    expect(report.bugs.by_layer.review.caught).toBe(0);
+    expect(report.bugs.review).toMatchObject({ evaluated: reviewBugs, caught: 0, caught_loose: reviewBugs, catch_rate: 0, loose_rate: 1 });
+    expect(report.met.catch_rate).toBe(false);
+  });
+
+  it("has at least one clean-diff control, and counts a major finding on it as a false positive", async () => {
+    expect(file.controls?.length).toBeGreaterThan(0);
+    const report = await runEvals(base({ live: { model: "sonnet", runner: nitter("major") } }));
+    expect(report.controls.total).toBe(file.controls!.length);
+    expect(report.controls.false_positives).toBe(file.controls!.length);
+    expect(report.met.controls_clean).toBe(false);
+  });
+
+  it("a minor finding on a control is not a false positive", async () => {
+    const report = await runEvals(base({ live: { model: "sonnet", runner: nitter("minor") } }));
+    expect(report.controls.false_positives).toBe(0);
+    expect(report.met.controls_clean).toBe(true);
+  });
+});

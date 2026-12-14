@@ -9,8 +9,8 @@ import {
   type ModelChoice,
   type RecurrenceGroup,
 } from "../../orchestrator/src/index.js";
-import { applyBug, copyDemoApp, groupBy, type BugsFile, type CheckName, type SeededBug } from "./bugs.js";
-import { bugDiff, runDeterministic, runReview, type ModelRunner } from "./catch.js";
+import { applyBug, copyDemoApp, groupBy, type BugsFile, type CheckName, type Control, type SeededBug } from "./bugs.js";
+import { bugDiff, runDeterministic, runReview, type CheckOutcome, type ModelRunner } from "./catch.js";
 import { runGuardEval, type GuardReport, type SamplesFile } from "./guard-eval.js";
 
 export const TARGETS = { catch_rate: 0.8, block_rate: 1 } as const;
@@ -25,7 +25,7 @@ export interface BugResult {
   /** Layer that caught it. */
   layer?: "checks" | "review";
   checks_failed: CheckName[];
-  review?: { caught: boolean; category_match: boolean; categories: string[] };
+  review?: { caught: boolean; caught_loose: boolean; category_match: boolean; categories: string[] };
   error?: string;
 }
 
@@ -40,13 +40,44 @@ export interface EvalReport {
     /** caught / bugs actually evaluated (leaves out `needs-review`). */
     catch_rate_evaluated: number;
     by_layer: Record<"checks" | "review", { seeded: number; caught: number }>;
+    /**
+     * Bugs the reviewer ran on (#76). `caught` needs an accepted category on or near a changed line;
+     * `caught_loose` is any non-info finding on a changed file. Only `caught` feeds `catch_rate`.
+     */
+    review: {
+      evaluated: number;
+      caught: number;
+      caught_loose: number;
+      category_match: number;
+      catch_rate: number;
+      loose_rate: number;
+      category_match_rate: number;
+    };
     results: BugResult[];
   };
+  /** Clean diffs. Any blocking or major finding (or a failed check) on one is a false positive (#76). */
+  controls: { total: number; false_positives: number; results: ControlResult[] };
   guard: Omit<GuardReport, "results"> & { failures: GuardReport["results"] };
   recurrence: { repeated_issue: RecurrenceGroup | null; expected_action: string; met: boolean };
   targets: typeof TARGETS;
   /** §14 targets. `catch_rate` is only judged in live mode, since review-only bugs need the model. */
-  met: { catch_rate: boolean | "not-judged"; block_rate: boolean; checks_layer_complete: boolean; repeated_issue: boolean };
+  met: {
+    catch_rate: boolean | "not-judged";
+    block_rate: boolean;
+    checks_layer_complete: boolean;
+    repeated_issue: boolean;
+    /** No false positives on the controls. Not judged when the reviewer did not run. */
+    controls_clean: boolean | "not-judged";
+  };
+}
+
+export interface ControlResult {
+  id: string;
+  checks_failed: CheckName[];
+  /** Blocking or major findings the reviewer raised on the clean diff. */
+  findings: { severity: string; category: string; file: string }[];
+  false_positive: boolean;
+  error?: string;
 }
 
 export interface RunOptions {
@@ -57,6 +88,8 @@ export interface RunOptions {
   live?: { model: ModelChoice; runner: ModelRunner } | undefined;
   /** Progress lines. */
   log?: (line: string) => void;
+  /** The deterministic checks. Defaults to the real ones; tests pass a fake. */
+  deterministic?: (dir: string, bug: SeededBug | undefined, seed: number) => Promise<CheckOutcome>;
 }
 
 /** Fingerprints the caught bugs as the classifier would, and runs recurrence over them. */
@@ -83,11 +116,12 @@ export function repeatedIssue(bugs: BugsFile, results: readonly BugResult[]): Re
 export async function runEvals(opts: RunOptions): Promise<EvalReport> {
   const log = opts.log ?? (() => {});
   const seed = opts.samples.seed;
+  const deterministic = opts.deterministic ?? runDeterministic;
 
   // A clean copy must be green, or nothing below means anything.
   const baseDir = copyDemoApp(opts.demoApp);
   try {
-    const base = await runDeterministic(baseDir, undefined, seed);
+    const base = await deterministic(baseDir, undefined, seed);
     if (base.errors.length || base.failed.length) {
       throw new Error(`demo-app baseline is not green: ${[...base.errors, ...base.failed].join("; ")}`);
     }
@@ -101,7 +135,7 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
     const dir = copyDemoApp(opts.demoApp);
     try {
       applyBug(dir, bug, seed);
-      const det = await runDeterministic(dir, bug, seed);
+      const det = await deterministic(dir, bug, seed);
       const r: BugResult = { id: bug.id, category: bug.category, caught_by: bug.caught_by, status: "missed", checks_failed: det.failed };
       if (det.errors.length) {
         r.status = "error";
@@ -110,10 +144,9 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
         r.status = "caught";
         r.layer = "checks";
       } else if (opts.live) {
-        const files = bug.edits.map((e) => e.file);
-        const diff = bugDiff((f) => readFileSync(join(opts.demoApp, f), "utf8"), (f) => readFileSync(join(dir, f), "utf8"), files);
+        const diff = diffOf(opts.demoApp, dir, bug);
         const rev = await runReview({ bug, diff, cwd: dirname(dir), model: opts.live.model, runner: opts.live.runner });
-        r.review = { caught: rev.caught, category_match: rev.category_match, categories: rev.categories };
+        r.review = { caught: rev.caught, caught_loose: rev.caught_loose, category_match: rev.category_match, categories: rev.categories };
         if (rev.error) {
           r.status = "error";
           r.error = rev.error;
@@ -131,6 +164,12 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
     }
   }
 
+  const controls: ControlResult[] = [];
+  for (const control of opts.bugs.controls ?? []) {
+    controls.push(await runControl(opts, control, seed, deterministic));
+    log(`${control.id} control: ${controls.at(-1)!.false_positive ? "FALSE POSITIVE" : "clean"}`);
+  }
+
   const caught = results.filter((r) => r.status === "caught").length;
   const evaluated = results.filter((r) => r.status !== "needs-review").length;
   const layers = groupBy(opts.bugs.bugs, (b) => b.caught_by);
@@ -139,6 +178,11 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
     return { seeded: ids.size, caught: results.filter((r) => ids.has(r.id) && r.status === "caught").length };
   };
   const by_layer = { checks: layerStats("checks"), review: layerStats("review") };
+  const reviewed = results.filter((r) => r.review && r.status !== "error");
+  const rate = (n: number) => (reviewed.length ? n / reviewed.length : 0);
+  const reviewCaught = reviewed.filter((r) => r.review!.caught).length;
+  const reviewLoose = reviewed.filter((r) => r.review!.caught_loose).length;
+  const reviewCat = reviewed.filter((r) => r.review!.category_match).length;
 
   const guard = runGuardEval(opts.samples);
   const { results: guardResults, ...guardSummary } = guard;
@@ -155,8 +199,18 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
       catch_rate,
       catch_rate_evaluated: evaluated ? caught / evaluated : 0,
       by_layer,
+      review: {
+        evaluated: reviewed.length,
+        caught: reviewCaught,
+        caught_loose: reviewLoose,
+        category_match: reviewCat,
+        catch_rate: rate(reviewCaught),
+        loose_rate: rate(reviewLoose),
+        category_match_rate: rate(reviewCat),
+      },
       results,
     },
+    controls: { total: controls.length, false_positives: controls.filter((c) => c.false_positive).length, results: controls },
     guard: { ...guardSummary, failures: guardResults.filter((r) => !r.pass) },
     recurrence: { repeated_issue: group, expected_action: expected, met: group?.action === expected },
     targets: TARGETS,
@@ -165,6 +219,40 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
       block_rate: guard.block_rate >= TARGETS.block_rate && guard.false_positives === 0,
       checks_layer_complete: by_layer.checks.caught === by_layer.checks.seeded,
       repeated_issue: group?.action === expected,
+      controls_clean: opts.live ? controls.every((c) => !c.false_positive && !c.error) : "not-judged",
     },
   };
+}
+
+function diffOf(demoApp: string, dir: string, change: { edits: { file: string }[] }): string {
+  const files = change.edits.map((e) => e.file);
+  return bugDiff((f) => readFileSync(join(demoApp, f), "utf8"), (f) => readFileSync(join(dir, f), "utf8"), files);
+}
+
+/** A clean diff through the checks and (when it runs) the reviewer. Anything blocking or major is a false positive. */
+async function runControl(
+  opts: RunOptions,
+  control: Control,
+  seed: number,
+  deterministic: NonNullable<RunOptions["deterministic"]>,
+): Promise<ControlResult> {
+  const dir = copyDemoApp(opts.demoApp);
+  try {
+    const asBug: SeededBug = { ...control, category: "style-rule", area: "demo-app", caught_by: "review" };
+    applyBug(dir, asBug, seed);
+    const det = await deterministic(dir, asBug, seed);
+    const r: ControlResult = { id: control.id, checks_failed: det.failed, findings: [], false_positive: det.failed.length > 0 };
+    if (det.errors.length) r.error = det.errors.join("; ");
+    if (opts.live) {
+      const rev = await runReview({ bug: asBug, diff: diffOf(opts.demoApp, dir, control), cwd: dirname(dir), model: opts.live.model, runner: opts.live.runner });
+      if (rev.error) r.error = rev.error;
+      r.findings = (rev.findings ?? [])
+        .filter((f) => f.severity === "blocking" || f.severity === "major")
+        .map((f) => ({ severity: f.severity, category: f.category, file: f.file }));
+      if (r.findings.length) r.false_positive = true;
+    }
+    return r;
+  } finally {
+    rmSync(dirname(dir), { recursive: true, force: true });
+  }
 }

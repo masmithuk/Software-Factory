@@ -125,21 +125,73 @@ export function bugDiff(original: (file: string) => string, bugged: (file: strin
 }
 
 export interface ReviewOutcome {
+  /** A finding matches the seeded defect: an accepted category, on or near a changed line (#76). */
   caught: boolean;
-  /** A finding used the bug's own category. */
+  /** The old, loose rule: any non-info finding on a file the bug changed. Reported, never used for the catch rate. */
+  caught_loose: boolean;
+  /** A finding on a changed file used the bug's own category. */
   category_match: boolean;
   categories: string[];
+  /** Every finding the reviewer returned, when the reply parsed. */
+  findings?: ReviewerFindings["findings"];
   error?: string;
 }
 
-/** Judges a reviewer reply: caught if any non-info finding lands on a file the bug changed. */
-export function judgeReview(findings: ReviewerFindings, bug: SeededBug): ReviewOutcome {
-  const files = new Set(bug.edits.map((e) => `demo-app/${e.file}`));
-  const hits = findings.findings.filter((f) => f.severity !== "info" && files.has(f.file));
+/** How far (in lines) a finding may sit from a changed line and still count as on the defect. */
+export const NEAR_LINES = 5;
+
+/** New-file line numbers each file's diff adds (or, for a pure deletion, the line where it was), by `demo-app/...` path. */
+export function changedLines(diff: string): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  let file = "";
+  let line = 0;
+  let deletedAt: number | undefined;
+  const add = (n: number) => out.set(file, [...new Set([...(out.get(file) ?? []), n])]);
+  for (const l of diff.split("\n")) {
+    if (l.startsWith("+++ b/")) {
+      file = l.slice(6);
+      continue;
+    }
+    if (l.startsWith("--- ") || l.startsWith("diff --git ")) continue;
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
+    if (hunk) {
+      line = Number(hunk[1]);
+      deletedAt = undefined;
+      continue;
+    }
+    if (!file) continue;
+    if (l.startsWith("+")) {
+      add(line++);
+    } else if (l.startsWith("-")) {
+      deletedAt ??= line;
+    } else {
+      if (deletedAt !== undefined && !(out.get(file) ?? []).length) add(deletedAt);
+      deletedAt = undefined;
+      line++;
+    }
+  }
+  return out;
+}
+
+/**
+ * Judges a reviewer reply (#76). Caught only if a non-info finding uses one of the bug's accepted
+ * categories (`review_categories`, default its own) on a changed file, within NEAR_LINES of a changed line.
+ */
+export function judgeReview(findings: ReviewerFindings, bug: SeededBug, diff: string): ReviewOutcome {
+  const changed = changedLines(diff);
+  const accepted = new Set<string>(bug.review_categories ?? [bug.category]);
+  const onFile = findings.findings.filter((f) => f.severity !== "info" && changed.has(f.file));
+  const near = (f: (typeof onFile)[number]) => {
+    if (f.line === undefined) return false;
+    const from = f.line - NEAR_LINES;
+    const to = (f.end_line ?? f.line) + NEAR_LINES;
+    return (changed.get(f.file) ?? []).some((n) => n >= from && n <= to);
+  };
   return {
-    caught: hits.length > 0,
-    category_match: hits.some((f) => f.category === bug.category),
-    categories: [...new Set(hits.map((f) => f.category))],
+    caught: onFile.some((f) => accepted.has(f.category) && near(f)),
+    caught_loose: onFile.length > 0,
+    category_match: onFile.some((f) => f.category === bug.category),
+    categories: [...new Set(onFile.map((f) => f.category))],
   };
 }
 
@@ -157,9 +209,9 @@ export async function runReview(opts: {
   try {
     reply = await opts.runner({ model: opts.model, system: reviewerSystemPrompt(), prompt: renderReviewPrompt(brief, checklist), cwd: opts.cwd });
   } catch (e) {
-    return { caught: false, category_match: false, categories: [], error: `reviewer did not run: ${(e as Error).message}` };
+    return { caught: false, caught_loose: false, category_match: false, categories: [], error: `reviewer did not run: ${(e as Error).message}` };
   }
   const parsed = parseReviewerOutput(reply, brief);
-  if (!parsed.ok) return { caught: false, category_match: false, categories: [], error: `invalid reviewer reply: ${parsed.errors.join("; ")}` };
-  return judgeReview(parsed.value, opts.bug);
+  if (!parsed.ok) return { caught: false, caught_loose: false, category_match: false, categories: [], error: `invalid reviewer reply: ${parsed.errors.join("; ")}` };
+  return { ...judgeReview(parsed.value, opts.bug, opts.diff), findings: parsed.value.findings };
 }

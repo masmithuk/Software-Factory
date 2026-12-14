@@ -1,15 +1,21 @@
 // Live-data guard decision logic for Claude Code PreToolUse / PostToolUse hooks.
 // On any finding: block, warn the agent, log (without the matched values), escalate.
 
-import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, extname, join } from "node:path";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { MEDIA_EXTENSIONS, scanText, type Finding } from "./detectors.js";
 import {
   CLEARANCE_FILE, LOG_FILE, MARKER, clearedGlobs, gitShow, inSyntheticFolder, isCleared, isProtected, shellTargets,
+  toRepoPath,
   type GitShow,
 } from "./exclusions.js";
+import { shellReads, type ReadTarget } from "./shell-reads.js";
 
 export const MAX_SCAN_BYTES = 2 * 1024 * 1024;
+/** Limits for walking a folder a search would read (#92). Past them: uncertain, so blocked. */
+export const MAX_WALK_FILES = 5000;
+export const MAX_WALK_BYTES = 64 * 1024 * 1024;
+const WALK_SKIP = new Set([".git", "node_modules"]);
 
 export interface HookInput {
   hook_event_name: string;
@@ -43,10 +49,6 @@ export interface Deps {
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
-function excluded(root: string, path: string, show: GitShow): boolean {
-  return inSyntheticFolder(root, path, show) || isCleared(root, path, clearedGlobs(root, show));
-}
-
 function scanFile(path: string): Finding[] {
   const ext = extname(path).slice(1).toLowerCase();
   if (MEDIA_EXTENSIONS.has(ext)) return [{ type: "unscannable-file", confidence: "uncertain", line: 0 }];
@@ -61,6 +63,122 @@ function scanFile(path: string): Finding[] {
   const buf = readFileSync(path);
   if (buf.includes(0)) return [{ type: "unscannable-file", confidence: "uncertain", line: 0 }];
   return scanText(buf.toString("utf8"));
+}
+
+/**
+ * The text a tool returned, as the agent will read it (#91). Scanning JSON.stringify(...) would
+ * turn real newlines and tabs into `\n` / `\t`, hiding values at line and field starts. Instead
+ * every string (and number) in the response is joined one per line, then the object keys, so
+ * line numbers match the first text field (usually `stdout` or the content).
+ */
+export function outputText(response: unknown): string {
+  const parts: string[] = [];
+  const keys: string[] = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") parts.push(v);
+    else if (typeof v === "number" || typeof v === "bigint") parts.push(String(v));
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        keys.push(k);
+        walk(x);
+      }
+    }
+  };
+  walk(response);
+  return [...parts, ...keys].join("\n");
+}
+
+/**
+ * Findings for what a command or search would read (#92), before it runs. A file is scanned
+ * like a Read. A folder (recursive searches only) is walked, skipping excluded paths, `.git`
+ * and `node_modules`; files a search would skip as binary are skipped too. Stops at the first
+ * file with findings.
+ */
+function scanTargets(targets: ReadTarget[], isExcluded: (abs: string) => boolean): Finding[] {
+  let files = 0;
+  let bytes = 0;
+  const tooMany: Finding[] = [{ type: "too-many-files-to-scan", confidence: "uncertain", line: 0 }];
+  const seen = new Set<string>();
+
+  const scanOne = (abs: string, inWalk: boolean): Finding[] => {
+    if (seen.has(abs) || isExcluded(abs)) return [];
+    seen.add(abs);
+    const found = scanFile(abs);
+    return inWalk ? found.filter((f) => f.type !== "unscannable-file") : found;
+  };
+
+  const walk = (dir: string): Finding[] | null => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    for (const e of entries) {
+      if (WALK_SKIP.has(e.name)) continue;
+      const abs = join(dir, e.name);
+      if (e.isDirectory()) {
+        const found = walk(abs);
+        if (found === null || found.length) return found;
+      } else if (e.isFile()) {
+        if (++files > MAX_WALK_FILES) return null;
+        try {
+          bytes += statSync(abs).size;
+        } catch {
+          continue;
+        }
+        if (bytes > MAX_WALK_BYTES) return null;
+        const found = scanOne(abs, true);
+        if (found.length) return found;
+      }
+    }
+    return [];
+  };
+
+  for (const t of targets) {
+    let stat;
+    try {
+      stat = statSync(t.path);
+    } catch {
+      continue; // not a path (a pattern, a flag value) or missing: the command itself will fail
+    }
+    if (stat.isFile()) {
+      const found = scanOne(t.path, false);
+      if (found.length) return found;
+    } else if (stat.isDirectory() && t.recursive) {
+      const found = walk(t.path);
+      if (found === null) return tooMany;
+      if (found.length) return found;
+    }
+  }
+  return [];
+}
+
+/**
+ * Scans a file path for personal data (#95): exports are often named after a person or an
+ * identifier, and the path is logged and posted in escalation issues. Only the part inside the
+ * project is scanned (folders above it are the user's own layout). Each segment holding a match
+ * becomes `<redacted: type>`; findings are reported as `<type>-in-path`.
+ */
+export function redactPath(root: string, path: string): { path: string; findings: Finding[] } {
+  const abs = isAbsolute(path) ? path : resolve(root, path);
+  const rel = toRepoPath(root, abs);
+  // Keep the prefix outside the project as given; scan the rest segment by segment.
+  const keep = rel !== null && path.endsWith(rel) ? path.length - rel.length : 0;
+  const findings: Finding[] = [];
+  const segments = path.slice(keep).split(/(?<=[/\\])/);
+  const redacted = segments.map((seg) => {
+    const sep = /[/\\]$/.test(seg) ? seg.slice(-1) : "";
+    const name = sep ? seg.slice(0, -1) : seg;
+    const types = [...new Set(scanText(name).map((f) => f.type))];
+    if (types.length === 0) return seg;
+    for (const t of types) {
+      if (!findings.some((f) => f.type === `${t}-in-path`)) findings.push({ type: `${t}-in-path`, confidence: "high", line: 0 });
+    }
+    return `<redacted: ${types.join(", ")}>${sep}`;
+  });
+  return { path: path.slice(0, keep) + redacted.join(""), findings };
 }
 
 function writtenText(tool: string, input: Record<string, unknown>): string {
@@ -104,6 +222,11 @@ export function handle(input: HookInput, deps: Deps): HookResult {
   const event = input.hook_event_name;
   const path = filePath(toolInput);
   const abs = path ? (path.startsWith("/") ? path : join(root, path)) : undefined;
+  const cwd = input.cwd ?? root;
+  // Clearance is read from git once per call, however many files a walk checks.
+  let globs: string[] | undefined;
+  const isExcluded = (file: string): boolean =>
+    inSyntheticFolder(root, file, show) || isCleared(root, file, (globs ??= clearedGlobs(root, show)));
 
   let findings: Finding[] = [];
   let reason = "";
@@ -114,7 +237,7 @@ export function handle(input: HookInput, deps: Deps): HookResult {
       reason = `Live-data guard: agents may not write ${CLEARANCE_FILE}, ${LOG_FILE} or a ${MARKER} marker. Changes to clearance go through a human-reviewed PR.`;
     } else if (tool === "Bash") {
       const cmd = str(toolInput.command) ?? "";
-      const reach = shellTargets(cmd, root, input.cwd ?? root);
+      const reach = shellTargets(cmd, root, cwd);
       const writes = SHELL_WRITE.test(cmd);
       if (reach.named || (writes && (reach.target || reach.marker))) {
         findings = [{ type: "protected-file", confidence: "uncertain", line: 0 }];
@@ -122,31 +245,55 @@ export function handle(input: HookInput, deps: Deps): HookResult {
           `Live-data guard: this command names or may change ${CLEARANCE_FILE}, ${LOG_FILE} or a ${MARKER} marker, ` +
           "which agents may not do. Read the clearance file with the Read tool; changes go through a human-reviewed PR.";
       } else {
+        const reads = shellReads(cmd, cwd);
         findings = scanText(cmd);
+        if (reads.unresolved) findings.push({ type: "unresolved-read-path", confidence: "uncertain", line: 0 });
+        if (findings.length === 0) findings = scanTargets(reads.targets, isExcluded);
       }
-    } else if (abs && FILE_TOOLS.has(tool) && !excluded(root, abs, show)) {
+    } else if (tool === "Grep") {
+      // Only content mode shows file content; names and counts are scanned at PostToolUse.
+      if (str(toolInput.output_mode) === "content") {
+        const target = str(toolInput.path);
+        const at = target ? (isAbsolute(target) ? target : resolve(cwd, target)) : cwd;
+        findings = scanTargets([{ path: at, recursive: true }], isExcluded);
+      }
+    } else if (abs && FILE_TOOLS.has(tool) && !isExcluded(abs)) {
       findings = tool === "Read" ? scanFile(abs) : scanText(writtenText(tool, toolInput));
     }
   } else if (event === "PostToolUse") {
-    const skip = abs !== undefined && FILE_TOOLS.has(tool) && excluded(root, abs, show);
+    const skip = abs !== undefined && FILE_TOOLS.has(tool) && isExcluded(abs);
     if (!skip && input.tool_response !== undefined) {
-      const text = typeof input.tool_response === "string" ? input.tool_response : JSON.stringify(input.tool_response);
+      const text = outputText(input.tool_response);
       findings = scanText(text.slice(0, MAX_SCAN_BYTES));
+      // Like an oversized file: what isn't scanned is unknown, and unsure means real (#93).
+      if (Buffer.byteLength(text, "utf8") > MAX_SCAN_BYTES) {
+        findings.push({ type: "output-too-large-to-scan", confidence: "uncertain", line: 0 });
+      }
     }
   } else {
     return {};
   }
 
+  // The path is free text from the agent: scan it, and never log or repeat it unredacted (#95).
+  const scrubbed = path !== undefined && !(abs !== undefined && isExcluded(abs)) ? redactPath(root, path) : undefined;
+  if (scrubbed?.findings.length && !findings.some((f) => f.type === "protected-file")) {
+    findings = [...scrubbed.findings, ...findings];
+  }
+  const shownPath = scrubbed?.path ?? path;
+
   if (findings.length === 0) return {};
 
-  const where = event === "PostToolUse" ? `the output of ${tool}` : abs ? path : `the ${tool} input`;
+  const where =
+    event === "PostToolUse" ? `the output of ${tool}`
+    : tool === "Bash" || tool === "Grep" ? `the ${tool} input or the files it would read`
+    : abs ? shownPath : `the ${tool} input`;
   reason ||= `Live-data guard: possible real personal data in ${where}: ${describe(findings)}. ${ADVICE}`;
 
   const log: LogEntry = {
     ts: (deps.now ?? (() => new Date()))().toISOString(),
     event,
     tool,
-    ...(path ? { path } : {}),
+    ...(shownPath ? { path: shownPath } : {}),
     findings,
     action: "blocked",
     escalate: true,

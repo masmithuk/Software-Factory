@@ -1,5 +1,6 @@
 // Pattern detectors for real-looking personal data (design §8).
 // Rule: when unsure whether data is test or real, treat it as real.
+// Letter-and-digit identifiers match in any case: exports are often lower-cased (#97).
 // Only values that are guaranteed not to be real (reserved/documentation ranges,
 // published test numbers) are skipped. Matched values are never returned or logged.
 
@@ -112,7 +113,7 @@ const DETECTORS: Detector[] = [
     type: "ni-number",
     confidence: "high",
     // HMRC rules: no D,F,I,Q,U,V first; no D,F,I,O,Q,U,V second; banned prefixes.
-    pattern: /\b(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D]\b/g,
+    pattern: /\b(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D]\b/gi,
   },
   {
     type: "email",
@@ -138,13 +139,13 @@ const DETECTORS: Detector[] = [
   {
     type: "uk-postcode",
     confidence: "high",
-    pattern: /\b(?:GIR ?0AA|[A-PR-UWYZ][A-HK-Y]?\d[A-Z\d]? ?\d[ABD-HJLNP-UW-Z]{2})\b/g,
+    pattern: /\b(?:GIR ?0AA|[A-PR-UWYZ][A-HK-Y]?\d[A-Z\d]? ?\d[ABD-HJLNP-UW-Z]{2})\b/gi,
   },
   {
     type: "vehicle-reg",
     confidence: "uncertain",
     // Current GB format: two letters, age identifier, three letters (no I, Q).
-    pattern: /\b[A-HJ-PR-Y][A-HJ-PR-Y](?:0[2-9]|[1-6]\d|7[0-4]|5[1-9]|[6-9]\d) ?[A-HJ-PR-Z]{3}\b/g,
+    pattern: /\b[A-HJ-PR-Y][A-HJ-PR-Y](?:0[2-9]|[1-6]\d|7[0-4]|5[1-9]|[6-9]\d) ?[A-HJ-PR-Z]{3}\b/gi,
   },
   {
     type: "card-number",
@@ -164,9 +165,9 @@ const DETECTORS: Detector[] = [
   {
     type: "iban",
     confidence: "high",
-    pattern: /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b/g,
+    pattern: /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b/gi,
     accept: (m) => {
-      const s = m[0].replace(/\s/g, "");
+      const s = m[0].replace(/\s/g, "").toUpperCase();
       return ibanValid(s) && !EXAMPLE_IBANS.has(s);
     },
   },
@@ -185,7 +186,7 @@ const DETECTORS: Detector[] = [
   {
     type: "driving-licence",
     confidence: "high",
-    pattern: /\b[A-Z9]{5}\d[0156]\d[0-3]\d\d[A-Z9]{2}\d[A-Z]{2}\b/g,
+    pattern: /\b[A-Z9]{5}\d[0156]\d[0-3]\d\d[A-Z9]{2}\d[A-Z]{2}\b/gi,
   },
   {
     type: "date-of-birth",

@@ -5,7 +5,7 @@ Measures the factory against the v1 targets in [design §14](../docs/design.md#1
 | File | What it is |
 |---|---|
 | `seeded-bugs.json` | 14 seeded bugs across 14 fingerprint categories. Each one is a small edit to demo-app, with the category and the layer expected to catch it. B01–B03 are the repeated issue: `null-handling` in `demo-app`, three times. |
-| `data-samples.json` | 23 planted data samples that the live-data guard must block, and 5 controls it must let through. |
+| `data-samples.json` | 41 planted data samples that the live-data guard must block, and 7 controls it must let through. Samples D24 onwards are case, spacing and embedding variants (CSV, JSON, URL) of the same kinds (#84). |
 | `src/samples.ts` | Seeded generators for the planted values. |
 | `src/runner.ts` | The eval runner. |
 

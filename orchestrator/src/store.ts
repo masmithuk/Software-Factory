@@ -1,4 +1,8 @@
-// Per-work-item state persistence (#3). One JSON file per item: <dir>/<n>.json.
+// Per-work-item state persistence (#3, #98, ADR 0013).
+// `StateStore` is the one interface the orchestrator loads and saves work items through:
+//   - file store: one JSON file per item, <dir>/<n>.json (gitignored; local Lite runs)
+//   - issue-comment store: one factory-owned comment on the item's own issue (CI), in issue-state.ts
+// Enterprise can add an external store behind the same interface.
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { WorkItemId } from "./contracts.js";
@@ -6,11 +10,24 @@ import { STATES, type WorkItem } from "./state.js";
 
 export const STATE_DIR = ".factory/state";
 
+export interface StateStore {
+  readonly kind: "file" | "issue-comment" | (string & {});
+  /** The stored item, or `undefined` if none. Throws if what is stored can't be trusted. */
+  load(id: WorkItemId): Promise<WorkItem | undefined>;
+  save(item: WorkItem): Promise<void>;
+}
+
+/** File store for local runs: `.factory/state/<n>.json`. */
+export function fileStateStore(dir: string): StateStore {
+  return { kind: "file", load: (id) => loadWorkItem(dir, id), save: (item) => saveWorkItem(dir, item) };
+}
+
 function fileFor(dir: string, id: WorkItemId): string {
   return join(dir, `${id.slice(1)}.json`);
 }
 
-function isWorkItem(v: unknown): v is WorkItem {
+/** Shape check shared by every store: the fields the state machine can't run without. */
+export function isWorkItem(v: unknown): v is WorkItem {
   if (typeof v !== "object" || v === null) return false;
   const o = v as Record<string, unknown>;
   return (

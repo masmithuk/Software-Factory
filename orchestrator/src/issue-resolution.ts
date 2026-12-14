@@ -12,7 +12,7 @@ import type { FactoryConfig } from "./config.js";
 import type { WorkItemId } from "./contracts.js";
 import { BLOCKED_LABEL } from "./escalation.js";
 import { transition, type ResumeTarget, type WorkEvent, type WorkItem } from "./state.js";
-import { loadWorkItem, saveWorkItem } from "./store.js";
+import { fileStateStore, type StateStore } from "./store.js";
 
 export const RESUME_LABELS: Readonly<Record<string, ResumeTarget>> = {
   "factory:resume-building": "building",
@@ -232,7 +232,10 @@ export type ApplyResult =
 
 export interface ApplyDeps extends ResolveOptions {
   lookup: PermissionLookup;
-  stateDir: string;
+  /** Where the work item lives: the issue-comment store in CI (#98). */
+  store?: StateStore;
+  /** Shorthand for a file store in this folder (local runs and tests). Ignored when `store` is given. */
+  stateDir?: string;
   config: FactoryConfig;
   now?: Date;
   /** Decide and transition, but don't save. */
@@ -253,11 +256,19 @@ export async function applyIssueEvent(e: IssuesEvent, deps: ApplyDeps): Promise<
   if (d.outcome === "ignore") return { outcome: "ignored", why: d.why };
   if (d.outcome === "reject") return rejected(d);
 
-  const item = await loadWorkItem(deps.stateDir, d.work_item);
+  const store = deps.store ?? (deps.stateDir !== undefined ? fileStateStore(deps.stateDir) : undefined);
+  if (!store) throw new Error("applyIssueEvent needs a state store");
+  let item: WorkItem | undefined;
+  try {
+    item = await store.load(d.work_item);
+  } catch (err) {
+    // Untrusted or malformed state is never guessed at: the item stays as it is (#98).
+    return rejected({ ...d, why: `stored state for work item ${d.work_item} can't be used: ${(err as Error).message}` }, d.work_item);
+  }
   if (!item) return rejected({ ...d, why: `no stored state for work item ${d.work_item}` }, d.work_item);
   const r = transition(item, d.event, deps.config, deps.now ?? new Date());
   if (!r.ok) return rejected({ ...d, why: r.error }, d.work_item);
-  if (!deps.dryRun) await saveWorkItem(deps.stateDir, r.item);
+  if (!deps.dryRun) await store.save(r.item);
 
   const resumed = d.event.type === "resume";
   const remove = resumed

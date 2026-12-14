@@ -38,6 +38,8 @@ env:
   FACTORY_REPO: masmithuk/software-factory      # per-repo
   FACTORY_REF: v0.1.0                           # per-repo: a release tag or commit SHA, never a branch (#82)
   REVIEW_LABEL: factory:review
+  STATE_STORE: issue                            # per-repo: issue (state comment on the work item's issue) or file
+  FACTORY_LOGINS: ""                            # per-repo: comma-separated accounts the factory acts as
   REVIEW_MODEL: sonnet
   # Prompts bigger than this are not sent (roughly 75k tokens). Split the PR instead (design §11).
   MAX_PROMPT_BYTES: "300000"
@@ -264,6 +266,24 @@ jobs:
             > "$REVIEW_DIR/findings.json"
           echo "code=$?" >> "$GITHUB_OUTPUT"
 
+      # Apply the review to the work item through the gate and save it to the state comment on the
+      # work item's issue (#98, ADR 0013). Only trusted findings are recorded. A PR with no stored
+      # work item is skipped. Doesn't change the review's own pass/fail.
+      - name: Record the review on the work item
+        if: steps.parse.outputs.code == '0' || steps.parse.outputs.code == '1'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" record \
+            --brief "$REVIEW_DIR/brief.json" --findings "$REVIEW_DIR/findings.json" \
+            --store "$STATE_STORE" --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" \
+            "$GITHUB_WORKSPACE" > "$REVIEW_DIR/record.json"
+          code=$?
+          set -e
+          cat "$REVIEW_DIR/record.json"
+          if [ "$code" -ne 0 ]; then echo "::warning::Review not recorded on the work item (exit $code); its state is unchanged."; fi
+
       - name: Post the review
         if: always()
         env:
@@ -285,6 +305,7 @@ jobs:
           path: |
             ${{ runner.temp }}/review/findings.json
             ${{ runner.temp }}/review/summary.md
+            ${{ runner.temp }}/review/record.json
             ${{ runner.temp }}/review.risk.json
           if-no-files-found: ignore
 

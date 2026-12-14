@@ -8,6 +8,7 @@
 // free text that could hold one (the guard's detail, history notes). Details
 // stay in the local, uncommitted `.factory/data-guard.log`.
 import type { BlockReason, HistoryEntry, WorkItem } from "./state.js";
+import type { StateStore } from "./store.js";
 
 export const BLOCKED_LABEL = "factory:blocked";
 export const DATA_GUARD_LOG = ".factory/data-guard.log";
@@ -33,6 +34,11 @@ export interface DataGuardEvidence {
 export interface EscalationOptions {
   /** Data-guard only: structured, value-free evidence from the guard's log entry. */
   dataGuard?: DataGuardEvidence;
+  /**
+   * Also save the blocked item here first, so a CI resume can find it (#98). Local runs pass the
+   * issue-comment store; the outcome is reported in `state`, and a failure never stops the escalation.
+   */
+  pushState?: StateStore;
 }
 
 export interface EscalationIssue {
@@ -47,10 +53,14 @@ export interface IssueTracker {
   createIssue(issue: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }>;
 }
 
-export type EscalateResult =
+/** Whether the blocked item's state was pushed to `pushState` (absent when none was given). */
+export type StatePushResult = { status: "saved"; store: string } | { status: "failed"; error: string };
+
+export type EscalateResult = (
   | { status: "created"; number: number; url: string }
   | { status: "skipped"; reason: string }
-  | { status: "failed"; error: string };
+  | { status: "failed"; error: string }
+) & { state?: StatePushResult };
 
 interface Guide {
   summary: (item: WorkItem) => string;
@@ -292,21 +302,33 @@ export async function escalate(
   tracker: IssueTracker,
   opts: EscalationOptions = {},
 ): Promise<EscalateResult> {
+  // Push state before raising the issue, so it is there by the time a person acts on it (#98).
+  let state: StatePushResult | undefined;
+  if (opts.pushState && item.state === "blocked") {
+    try {
+      await opts.pushState.save(item);
+      state = { status: "saved", store: opts.pushState.kind };
+    } catch (e) {
+      state = { status: "failed", error: (e as Error).message };
+    }
+  }
+  const withState = <T extends object>(r: T): T & { state?: StatePushResult } => (state ? { ...r, state } : r);
+
   let issue: EscalationIssue | undefined;
   try {
     issue = buildEscalationIssue(item, opts);
   } catch (e) {
-    return { status: "failed", error: `could not build issue: ${(e as Error).message}` };
+    return withState({ status: "failed", error: `could not build issue: ${(e as Error).message}` });
   }
   if (!issue) {
     const reason = item.state !== "blocked" ? "item not blocked" : "escalation off for this trigger";
-    return { status: "skipped", reason };
+    return withState({ status: "skipped", reason });
   }
   try {
     const { number, url } = await tracker.createIssue({ title: issue.title, body: issue.body, labels: issue.labels });
-    return { status: "created", number, url };
+    return withState({ status: "created", number, url });
   } catch (e) {
-    return { status: "failed", error: (e as Error).message };
+    return withState({ status: "failed", error: (e as Error).message });
   }
 }
 

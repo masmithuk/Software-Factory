@@ -6,6 +6,8 @@ import type { FactoryConfig } from "./config.js";
 import type { ReviewerFindings, RiskResult, RiskTier, Severity, WorkItemId } from "./contracts.js";
 import { buildReviewBrief, CHECKLISTS, parseReviewerOutput, renderReviewPrompt, type ReviewBrief } from "./review.js";
 import { computeRisk, type ChangedFile } from "./risk.js";
+import { transition, type BlockReason, type WorkState } from "./state.js";
+import type { StateStore } from "./store.js";
 
 /** The label that asks for one agent review of a PR in Lite CI. */
 export const REVIEW_LABEL = "factory:review";
@@ -205,4 +207,38 @@ export function summariseReview(raw: string, brief: ReviewBrief, computedTier: R
 /** One markdown table cell: no pipes or line breaks. */
 function cell(s: string): string {
   return s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+}
+
+// ---- recording the review on the work item (#98) ----
+
+export type RecordReviewResult =
+  | { outcome: "recorded"; work_item: WorkItemId; state: WorkState; blocked?: { reason: BlockReason; notify: boolean } }
+  | { outcome: "skipped"; work_item: WorkItemId; why: string }
+  | { outcome: "rejected"; work_item: WorkItemId; why: string };
+
+export interface RecordReviewInput {
+  store: StateStore;
+  /** The orchestrator's computed risk for the change (from `review prompt`), naming the work item. */
+  risk: RiskResult;
+  /** The trusted reviewer-findings JSON from `review parse`. Untrusted until the gate validates it. */
+  findings: unknown;
+  config: FactoryConfig;
+  now?: Date;
+}
+
+/**
+ * Apply a finished CI review to the stored work item through `transition` (the only state writer).
+ * A PR whose item has no stored state, or isn't waiting for review, is skipped: not every PR is a
+ * factory work item. Stored state that can't be trusted throws.
+ */
+export async function recordCiReview(i: RecordReviewInput): Promise<RecordReviewResult> {
+  const id = i.risk.work_item;
+  const item = await i.store.load(id);
+  if (!item) return { outcome: "skipped", work_item: id, why: `no stored state for work item ${id}` };
+  if (item.state !== "review") return { outcome: "skipped", work_item: id, why: `work item ${id} is in ${item.state}, not review` };
+  const r = transition(item, { type: "review_done", findings: i.findings, risk: i.risk }, i.config, i.now ?? new Date());
+  if (!r.ok) return { outcome: "rejected", work_item: id, why: r.error };
+  await i.store.save(r.item);
+  const b = r.item.blocked;
+  return { outcome: "recorded", work_item: id, state: r.item.state, ...(r.item.state === "blocked" && b ? { blocked: { reason: b.reason, notify: b.notify } } : {}) };
 }

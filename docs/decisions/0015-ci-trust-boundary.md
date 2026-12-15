@@ -1,6 +1,6 @@
 # 0015. CI trust boundary: the PR under test is data, never part of the gate
 
-Date: 2026-12-14 · Status: Accepted (work item and records updated by #157, #163, ADR 0018)
+Date: 2026-12-14 · Status: Accepted (work item and records updated by #157, #163, ADR 0018; separate folders, caches, labels and automatic review added by #151, #155, #156, #148)
 
 ## Context
 The re-review of #99–#104 for #57 found four ways a PR could still shape the gate that judges it:
@@ -17,6 +17,13 @@ head. The PR head is only ever the thing under test.
 
 - **Gate code**: the separate factory checkout (#72), unchanged. `gate-inputs` runs the release-pin check
   (#118) on the app's `.claude/settings.json`, read as data, and every job that runs factory code needs it.
+- **Separate folders** (#151): every job checks the PR out into `pr/` and the factory into `.factory-tool/`, side
+  by side. Neither is ever inside the other, and nothing of the PR's sits in a folder above the factory. Build
+  tools look in the folders above them for the project they belong to, so a factory inside the PR checkout could be
+  built as part of the PR. In trusted jobs a package tool only ever starts outside `pr/`. `factory-resolve`,
+  `-resume` and `-link` never check a PR out: they hold only the default branch and the factory.
+- **No caches in trusted jobs** (#156): a job that holds a secret or produces trusted results restores no
+  dependency cache, because jobs that run PR code can save to the caches of the same PR. Only `app-checks` uses one.
 - **Config**: one `gate-inputs` job reads `.factory/config.yml` (the app's and the repo root's) from the
   base branch and passes it on as **job outputs**. Only that job can set them. A base config the
   checkout failed to produce fails the job; no base config gives the defaults. `review.js prompt` and
@@ -43,8 +50,14 @@ head. The PR head is only ever the thing under test.
   taking each kind only from the job allowed to report it, and trusts the scan results only if
   `trusted-scans` succeeded and the downloaded file matches the SHA-256 that job set as an output
   (any job in the run can upload an artifact; none can set another job's outputs). Missing or
-  unverified results are `error`, never `pass`. It always runs, because a skipped required check passes.
+  unverified results are `error`, never `pass`. It always runs, because a skipped required check passes:
+  its condition is `always()`, and no job that feeds it looks at the event or its label (#155). So any label added
+  to a PR runs the checks again, in a concurrency group of its own that can't cancel the main run or a review.
   It also runs the `Never-paths` check (ADR 0014), which reads the PR's file list from the API.
+- **Automatic review** (#148): `trusted-scans` also works out the risk tier, with the base branch's rules, and
+  passes it on as a job output. Once the checks are green, `agent-review` runs on every push to a `high` PR, with no
+  label. `factory:review` still asks for one review at any tier. A tier that can't be worked out fails the job, and
+  so the verdict. Forks get no secrets, so a high PR from a fork gets a warning that a person must review it.
 - **Built-in high risk**: a change to `**/.factory/config.yml`, `**/.factory/data-clearance.yml`,
   `**/.factory/usage.jsonl`, `**/.gitleaks.toml`, `**/.gitleaksignore`, `**/.semgrepignore`, `**/.npmrc` or `.github/workflows/**`,
   or an added `nosemgrep` / `nosem` comment, is `high` whatever `risk.paths` says (reasons
@@ -63,7 +76,11 @@ reply is lost (killed, timed out) is recorded as `usage_unknown` with 0 tokens, 
 The work item used to come from `Closes #n` in the PR body, so whoever could edit the body could choose it. It now
 comes from the link the factory recorded on the PR (#163, ADR 0018). `factory-resolve.yml` keeps `STATE_STORE: file`; it runs on issue events
 from the default branch, never on a PR head.
-Tests: `orchestrator/test/ci-trusted-records.test.ts` runs the real review job against a fake comment API;
+Trusted jobs install without a cache, and every label costs one more run of the checks: runner minutes, no model calls.
+Each push to a high PR now costs one review, within the same per-ticket cap and monthly budget. `agent-review` is
+still not a required check, so a person must look at its result: GitHub won't stop a merge when it is red or missing.
+Tests: `orchestrator/test/ci-isolation.test.ts` builds a factory with the real npm next to hostile PR roots and
+evaluates every job's condition for every event; `orchestrator/test/ci-trusted-records.test.ts` runs the real review job against a fake comment API;
 `orchestrator/test/ci-trust-boundary.test.ts` runs the workflow's real step scripts in a small
 Actions emulator (`actions-emulator.ts`) with each attack as a `postinstall`, and the real gitleaks
 where installed.

@@ -225,7 +225,7 @@ describe.skipIf(!canEmulate)("the review job's records come only from the factor
       const r = review(head({ ".factory/state/113.json": stateFile() }), { env });
       expect(modelCalls(), log(r)).toBe(1);
       expect(recorded(r).outcome, log(r)).not.toBe("recorded");
-      expect(readFileSync(join(r.jobs.review!.workspace, ".factory/state/113.json"), "utf8")).toBe(stateFile());
+      expect(readFileSync(join(r.jobs.review!.workspace, "pr/.factory/state/113.json"), "utf8")).toBe(stateFile());
     });
 
     it("the issue's own state is the one used, whatever STATE_STORE and the PR head say", () => {

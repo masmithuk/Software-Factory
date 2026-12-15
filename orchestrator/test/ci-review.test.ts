@@ -224,9 +224,9 @@ describe("factory workflow", () => {
     expect(live).toMatch(/^ {2}APP_DIR: demo-app\b/m);
   });
 
-  it("gates the agent review on the label and never inlines the PR body into a script", () => {
+  it("runs the agent review after the checks, on the label or a high tier (#148), and never inlines the PR body into a script", () => {
     expect(template).toMatch(/github\.event\.label\.name == 'factory:review'/);
-    expect(template).toContain("needs: [gate-inputs, checks]");
+    expect(template).toContain("needs: [gate-inputs, scan, checks]");
     for (const line of template.split("\n")) {
       if (line.includes("github.event.pull_request.body")) expect(line).toMatch(/^\s+PR_BODY: \$\{\{/);
     }

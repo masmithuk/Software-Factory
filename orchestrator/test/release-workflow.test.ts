@@ -158,8 +158,11 @@ if [ -f "$f" ]; then cat "$f"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1;
     const gate = load("templates/.github/workflows/factory.yml");
     if (r.status === 0 && script === step(gate, "gate-inputs", "Check the factory pin is a release").run) {
       const FACTORY_SHA = /^factory-sha=(.*)$/m.exec(readFileSync(join(dir, "out"), "utf8"))?.[1] ?? "";
+      // The job checks the app out into pr/ (#151).
+      const workspace = mkdtempSync(join(tmpdir(), "factory-ws-"));
+      symlinkSync(cwd, join(workspace, "pr"));
       const next = spawnSync("bash", ["-eo", "pipefail", "-c", step(gate, "gate-inputs", "Check the plugin marketplaces").run!], {
-        cwd, env: { ...process.env, ...env, FACTORY_DIR: builtFactory, FACTORY_SHA, GITHUB_WORKSPACE: cwd }, encoding: "utf8",
+        cwd, env: { ...process.env, ...env, FACTORY_DIR: builtFactory, FACTORY_SHA, GITHUB_WORKSPACE: workspace }, encoding: "utf8",
       });
       return { code: next.status, out: r.stdout + r.stderr + next.stdout + next.stderr };
     }

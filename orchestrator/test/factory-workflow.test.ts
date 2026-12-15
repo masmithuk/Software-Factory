@@ -78,6 +78,14 @@ describe("#72: the gate is never built from the PR under review", () => {
     });
   }
 
+  it("review: the reviewer starts in the PR checkout only after everything that isn't the PR's has run", () => {
+    const run = step(template, "review", "Run the reviewer").run!;
+    const enter = run.indexOf('cd "$GITHUB_WORKSPACE/pr"');
+    expect(enter).toBeGreaterThan(run.indexOf("npm install -g"));
+    expect(run.slice(enter)).toMatch(/claude -p/);
+    expect(run.slice(enter)).not.toMatch(/\b(npm|npx)\b/);
+  });
+
   it("app-checks: caches the factory's lockfile from the factory checkout", () => {
     const setup = template.jobs["app-checks"]!.steps.find((s) => s.uses?.startsWith("actions/setup-node"))!;
     expect(setup.with?.["cache-dependency-path"]).not.toMatch(/github\.repository/);

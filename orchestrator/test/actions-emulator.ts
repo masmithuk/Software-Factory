@@ -34,6 +34,7 @@ export interface Job {
   steps: Step[];
 }
 export interface Workflow {
+  on?: Record<string, { types?: string[] } | null>;
   env: Record<string, string>;
   jobs: Record<string, Job>;
 }
@@ -58,12 +59,25 @@ export interface RunOptions {
   order?: string[];
   /** Values of `secrets.<NAME>`; `GITHUB_TOKEN` is also `github.token`. Unset secrets are empty. */
   secrets?: Record<string, string>;
+  /** Evaluate every job's `if:` for this event. Without it, only a failed or skipped `needs` skips a job. */
+  event?: PrEvent;
+}
+
+/** The pull_request event a run started from. */
+export interface PrEvent {
+  action: string;
+  /** The label just added (`action: labeled`). */
+  label?: string;
+  /** The PR comes from a fork. */
+  fork?: boolean;
 }
 
 export interface StepRun { job: string; step: string; code: number; out: string }
 export interface JobRun { result: "success" | "failure" | "skipped"; outputs: Record<string, string>; temp: string; workspace: string }
 export interface RunResult { jobs: Record<string, JobRun>; steps: StepRun[]; artifacts: string }
 
+const THIS_REPO = "example-org/example-app";
+const FORK_REPO = "synthetic-fork/example-app";
 const PR = { number: "200", body: "Closes #113", head: "1".repeat(40), base: "2".repeat(40) };
 
 function needsOf(job: Job): string[] {
@@ -73,7 +87,7 @@ function needsOf(job: Job): string[] {
 /** Evaluates `${{ … }}` for the expressions the Factory workflow uses. */
 function expr(
   text: string,
-  ctx: { env: Record<string, string>; steps: Record<string, Record<string, string>>; needs: Record<string, JobRun>; temp: string; secrets?: Record<string, string> },
+  ctx: { env: Record<string, string>; steps: Record<string, Record<string, string>>; needs: Record<string, JobRun>; temp: string; secrets?: Record<string, string>; headRepo?: string },
 ): string {
   return text.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_, e: string) => {
     let m: RegExpMatchArray | null;
@@ -84,8 +98,9 @@ function expr(
     if (e === "github.event.pull_request.head.sha") return PR.head;
     if (e === "github.event.pull_request.base.sha") return PR.base;
     if (e === "github.event.pull_request.base.ref") return "main";
+    if (e === "github.event.pull_request.head.repo.full_name") return ctx.headRepo ?? THIS_REPO;
     if (e === "github.event_name") return ctx.env.GITHUB_EVENT_NAME ?? "pull_request";
-    if (e === "github.repository") return "example-org/example-app";
+    if (e === "github.repository") return THIS_REPO;
     if (e === "github.token") return ctx.secrets?.GITHUB_TOKEN ?? "";
     if ((m = e.match(/^secrets\.(\w+)$/))) return ctx.secrets?.[m[1]!] ?? "";
     if ((m = e.match(/^steps\.([\w-]+)\.outputs\.([\w-]+)$/))) return ctx.steps[m[1]!]?.[m[2]!] ?? "";
@@ -116,6 +131,66 @@ function stepRuns(cond: string | undefined, failed: boolean, ctx: Parameters<typ
     return (value(cmp[1]!) === value(cmp[3]!)) === (cmp[2] === "==");
   };
   return cond.split("||").some((any) => any.split("&&").every((t) => test(t.trim())));
+}
+
+type NeedsContext = Record<string, { result: string; outputs?: Record<string, string> }>;
+
+/**
+ * Evaluates a job's `if:` as GitHub does: `&&` before `||`, brackets, string comparison ignoring case, and an implied
+ * `success() &&` when no status function is used. A run that was cancelled only starts jobs that say `always()`.
+ */
+export function jobRuns(cond: string | undefined, event: PrEvent, needs: NeedsContext = {}, cancelled = false): boolean {
+  const ok = Object.values(needs).every((n) => n.result === "success");
+  const success = !cancelled && ok;
+  const text = (cond ?? "success()").replace(/^\$\{\{([\s\S]*)\}\}$/, "$1");
+  const context: Record<string, string> = {
+    "github.event_name": "pull_request",
+    "github.event.action": event.action,
+    "github.event.label.name": event.label ?? "",
+    "github.repository": THIS_REPO,
+    "github.event.pull_request.head.repo.full_name": event.fork ? FORK_REPO : THIS_REPO,
+  };
+  const status: Record<string, boolean> = {
+    "always()": true, "cancelled()": cancelled, "success()": success, "failure()": !cancelled && !ok,
+  };
+  const tokens = text.match(/'[^']*'|\w+\(\)|[\w.-]+|==|!=|&&|\|\||[!()]|\S/g) ?? [];
+  let at = 0;
+  const operand = (): string | boolean => {
+    const t = tokens[at++];
+    if (t === undefined) throw new Error(`emulator: condition ends early: ${text}`);
+    if (t === "!") return !operand();
+    if (t === "(") {
+      const v = any();
+      if (tokens[at++] !== ")") throw new Error(`emulator: missing bracket in ${text}`);
+      return v;
+    }
+    if (t in status) return status[t]!;
+    if (t in context) return context[t]!;
+    if (t.startsWith("'")) return t.slice(1, -1);
+    const need = t.match(/^needs\.([\w-]+)\.(?:(result)|outputs\.([\w-]+))$/);
+    if (need) return (need[2] ? needs[need[1]!]?.result : needs[need[1]!]?.outputs?.[need[3]!]) ?? "";
+    throw new Error(`emulator: unsupported term ${t} in condition ${text}`);
+  };
+  const compare = (): string | boolean => {
+    const left = operand();
+    const op = tokens[at];
+    if (op !== "==" && op !== "!=") return left;
+    at++;
+    return (String(left).toLowerCase() === String(operand()).toLowerCase()) === (op === "==");
+  };
+  const all = (): boolean => {
+    let v = Boolean(compare());
+    while (tokens[at] === "&&") { at++; const next = Boolean(compare()); v = v && next; }
+    return v;
+  };
+  const any = (): boolean => {
+    let v = all();
+    while (tokens[at] === "||") { at++; const next = all(); v = v || next; }
+    return v;
+  };
+  const value = any();
+  if (at !== tokens.length) throw new Error(`emulator: unsupported condition ${text}`);
+  return value && (/\b(always|cancelled|success|failure)\(\)/.test(text) || success);
 }
 
 /** Reads KEY=VALUE and KEY<<DELIM lines, as the runner does for GITHUB_ENV and GITHUB_OUTPUT. */
@@ -166,8 +241,24 @@ function checkout(step: Step, ws: string, opts: RunOptions, ctx: Parameters<type
     git(["checkout", "--quiet", "HEAD"], dest);
     return;
   }
-  // The PR head.
-  for (const f of readdirSync(opts.head)) cpSync(join(opts.head, f), join(ws, path, f), { recursive: true });
+  // The PR head. A real checkout is always a git repo with the base branch at origin/main.
+  const dest = join(ws, path);
+  mkdirSync(dest, { recursive: true });
+  if (!existsSync(join(opts.head, ".git"))) {
+    const commit = ["-c", "user.name=Factory Test", "-c", "user.email=factory-test@example.com", "commit", "--quiet", "--allow-empty", "-m"];
+    const git = (...args: string[]) => {
+      const r = spawnSync("git", args, { cwd: dest, encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    };
+    git("init", "--quiet", "-b", "main");
+    git(...commit, "base");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    for (const f of readdirSync(opts.head)) cpSync(join(opts.head, f), join(dest, f), { recursive: true });
+    git("add", "-A", "-f", "--", ...readdirSync(opts.head));
+    git(...commit, "pr");
+    return;
+  }
+  for (const f of readdirSync(opts.head)) cpSync(join(opts.head, f), join(dest, f), { recursive: true });
 }
 
 export function runWorkflow(opts: RunOptions): RunResult {
@@ -184,8 +275,12 @@ export function runWorkflow(opts: RunOptions): RunResult {
     ordered.splice(ordered.indexOf(name), 1);
     const job = wf.jobs[name]!;
     const needs = Object.fromEntries(needsOf(job).filter((n) => jobs[n]).map((n) => [n, jobs[n]!]));
+    if (opts.event && !jobRuns(job.if, opts.event, needs)) {
+      jobs[name] = { result: "skipped", outputs: {}, temp: "", workspace: "" };
+      continue;
+    }
     const runsAnyway = /always\(\)|!cancelled\(\)/.test(job.if ?? "");
-    if (!runsAnyway && Object.values(needs).some((n) => n.result !== "success")) {
+    if (!opts.event && !runsAnyway && Object.values(needs).some((n) => n.result !== "success")) {
       jobs[name] = { result: "skipped", outputs: {}, temp: "", workspace: "" };
       continue;
     }
@@ -232,7 +327,7 @@ function runJob(
 
   for (const step of job.steps) {
     const label = step.name ?? step.uses ?? "(step)";
-    const ctx = { env, steps: stepOutputs, needs, temp, ...(opts.secrets ? { secrets: opts.secrets } : {}) };
+    const ctx = { env, steps: stepOutputs, needs, temp, headRepo: opts.event?.fork ? FORK_REPO : THIS_REPO, ...(opts.secrets ? { secrets: opts.secrets } : {}) };
     if (!stepRuns(step.if, failed, ctx)) continue;
     let code = 0;
     let out = "";

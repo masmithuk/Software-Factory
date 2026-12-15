@@ -11,6 +11,7 @@ Commands that use `$FACTORY` and `$APP` need those set as in [step 2 of setup](g
 | Checks on every PR | No |
 | The hooks, digest and `explain` command | No |
 | Your Claude Code sessions | Yes |
+| Each push to a high-tier PR | Yes: one review, once the checks are green |
 | Each `factory:review` label | Yes: one review |
 | Releasing the factory | Yes: a full live eval |
 
@@ -128,7 +129,7 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 | `This PR is not linked to a ticket` | Just a notice. The PR counts under its own number | [Link it](using-the-factory.md#3-open-a-pr) if it has a ticket |
 | `No verified results from trusted-scans` | An earlier job failed, so there was nothing to trust | Open `gate-inputs` and `trusted-scans`, and fix the first red one |
 | A check is `error` with `output is not JSON` | The tool isn't installed, or didn't print its report in the format expected | Fix the command or turn the check off: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
-| `lint` or `unit-tests` reports files in `.factory-tool/`, or far more tests than you have | Your tool is checking the factory's own code | Make it skip that folder: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
+| `Could not work out this PR's risk tier`, or `trusted-scans` fails at **Work out the risk tier** | The PR's changes couldn't be compared with the base branch | Open that step's log. Update the branch from `main` and push |
 | You fixed the config in the PR and it's still red | CI reads the config from `main` | Merge the config change first, in its own PR |
 | `runtime file, written by the hooks or the orchestrator; never commit it` | A local file was committed | `git rm --cached <file>`, and check [`.gitignore`](getting-started.md#3-copy-the-files-into-your-repo) |
 | `data clearance must be changed in its own PR` | A `.synthetic` marker or the clearance file is mixed in with other changes | Move it to its own PR |
@@ -141,7 +142,7 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 | You see | Fix |
 |---|---|
 | `Add the CLAUDE_CODE_OAUTH_TOKEN repo secret` | Run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` |
-| `agent-review` is skipped after you added the label | The checks were red, or the PR is from a fork. Forks never get the secret |
+| `agent-review` is skipped on a high-tier PR, or after you added the label | The checks were red, or the PR is from a fork. Forks never get the secret, so a person must review those. Adding any other label also shows a skipped `agent-review`: look at the earlier run |
 | **Factory review: not run**, too large | Split the PR |
 | **Factory review: not run**, cost cap | See [Costs and caps](#costs-and-caps) |
 | **Factory review: paused** | See [When tokens run out](#when-tokens-run-out) |

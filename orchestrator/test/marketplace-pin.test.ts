@@ -227,7 +227,7 @@ describe("the command the workflows call", () => {
 describe("every job that checks the pin checks the marketplaces too", () => {
   const PIN_STEP = "Check the factory pin is a release";
   const MARKET_STEP = "Check the plugin marketplaces";
-  interface Step { name?: string; if?: string; run?: string; env?: Record<string, string>; "continue-on-error"?: boolean }
+  interface Step { name?: string; uses?: string; with?: Record<string, string>; if?: string; run?: string; env?: Record<string, string>; "continue-on-error"?: boolean }
   const files = [".github/workflows", "templates/.github/workflows"].flatMap((d) => readdirSync(join(REPO, d)).map((f) => `${d}/${f}`));
   const jobs = files.flatMap((f) =>
     Object.entries((parseYaml(readFileSync(join(REPO, f), "utf8")) as { jobs: Record<string, { steps: Step[] }> }).jobs)
@@ -243,7 +243,18 @@ describe("every job that checks the pin checks the marketplaces too", () => {
     expect(steps[at]!.if).toMatch(/^(env\.IDLE != '1' && )?env\.FACTORY_REPO != github\.repository$/);
     expect(steps[at]!["continue-on-error"]).toBeUndefined();
     expect(steps[at]!.env).toEqual({ FACTORY_DIR: "${{ github.workspace }}/.factory-tool", FACTORY_SHA: "${{ steps.pin.outputs.factory-sha }}" });
-    expect(steps[at]!.run).toBe(jobs[0]![1].find((s) => s.name === MARKET_STEP)!.run);
+    // The same script everywhere, pointed at the folder this job put the app's settings in. A wrong folder would
+    // pass: an app with no settings file has no plugin to check.
+    const app = (of: readonly Step[]) => {
+      const path = of.find((s) => s.uses?.startsWith("actions/checkout@"))!.with?.path;
+      return `"$GITHUB_WORKSPACE${path ? `/${path}` : ""}"`;
+    };
+    const first = jobs[0]![1];
+    const folderless = (of: readonly Step[], run: string) => {
+      expect(run.trimEnd().endsWith(` ${app(of)}`), run).toBe(true);
+      return run.trimEnd().slice(0, -app(of).length);
+    };
+    expect(folderless(steps, steps[at]!.run!)).toBe(folderless(first, first.find((s) => s.name === MARKET_STEP)!.run!));
   });
 
   it("no workflow compares marketplaces in the shell", () => {

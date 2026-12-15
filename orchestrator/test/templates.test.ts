@@ -16,6 +16,7 @@ describe("templates/ (design §12)", () => {
     ".factory/config.yml",
     ".github/pull_request_template.md",
     ".github/workflows/factory.yml",
+    ".github/workflows/factory-link.yml",
   ])("has %s", (file) => {
     expect(existsSync(join(REPO, "templates", file)), `templates/${file}`).toBe(true);
   });

@@ -1,7 +1,8 @@
 # Software Factory — Lite CI (#20, design §3, §5, §11).
 #
 # Every PR (free: no model calls). The PR under test is data, never part of the gate (ADR 0015):
-#   gate-inputs           Reads .factory/config.yml from the PR's base branch, never the PR's own copy.
+#   gate-inputs           Reads .factory/config.yml from the PR's base branch, never the PR's own copy, and the PR's
+#                         ticket from the factory's link on the PR, never its description (ADR 0018).
 #   trusted-scans         Secret scan, SAST and dependency audit. Only reads the PR's files; never runs its code.
 #   app-checks            Lint, types, tests, build and a11y. Runs the PR's code (npm ci, tests), so nothing it
 #                         reports is trusted for anything else.
@@ -64,8 +65,15 @@ jobs:
     # Adding any other label doesn't re-run checks.
     if: github.event.action != 'labeled' || github.event.label.name == 'factory:review'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read # the factory's link comment and the PR's description
     outputs:
+      work-item: ${{ steps.item.outputs.work-item }}
+      work-item-problem: ${{ steps.item.outputs.problem }}
+      factory-sha: ${{ steps.pin.outputs.factory-sha }}
       app-config: ${{ steps.config.outputs.app-config }}
       repo-config: ${{ steps.config.outputs.repo-config }}
     steps:
@@ -81,9 +89,11 @@ jobs:
 
       # Every job that runs factory code needs this one, so none runs an unreleased pin.
       # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
-      # workflow made, with the live-eval report attached, or the commit SHA of one. A tag alone proves
-      # nothing. The plugin pin in .claude/settings.json must be the same ref, or agents run unchecked code.
+      # workflow made, or the commit SHA of one. A name proves nothing, so the eval report's signed build
+      # provenance must show that release.yml on main made it from this exact commit (#146, ADR 0018).
+      # Later steps check out that commit, not the tag, and "Check the plugin marketplaces" runs from it.
       - name: Check the factory pin is a release
+        id: pin
         if: env.FACTORY_REPO != github.repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,22 +110,20 @@ jobs:
             release=$(gh api "repos/$FACTORY_REPO/releases/tags/$tag" 2> /dev/null) || continue
             jq -e '(.draft | not) and (.prerelease | not) and .author.login == "github-actions[bot]"
               and any(.assets[]; .name == "evals-latest.json")' <<< "$release" > /dev/null || continue
-            sha=$(gh api "repos/$FACTORY_REPO/commits/$tag" 2> /dev/null | jq -r .sha) || continue
-            if [ "$FACTORY_REF" = "$tag" ] || [ "$FACTORY_REF" = "$sha" ]; then pinned="$tag"; break; fi
+            sha=$(gh api "repos/$FACTORY_REPO/commits/tags/$tag" 2> /dev/null | jq -r .sha) || continue
+            if [ "$FACTORY_REF" != "$tag" ] && [ "$FACTORY_REF" != "$sha" ]; then continue; fi
+            report=$(mktemp -d)
+            gh release download "$tag" --repo "$FACTORY_REPO" --pattern evals-latest.json --dir "$report" || continue
+            gh attestation verify "$report/evals-latest.json" --repo "$FACTORY_REPO" \
+              --signer-workflow "$FACTORY_REPO/.github/workflows/release.yml" --source-ref refs/heads/main \
+              --source-digest "$sha" --signer-digest "$sha" --deny-self-hosted-runners || continue
+            pinned="$tag"; break
           done
           if [ -z "$pinned" ]; then
-            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (no GitHub Release made by the release workflow with evals-latest.json). Pin a released version."; exit 1
+            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (it needs a GitHub Release whose evals-latest.json has build provenance from release.yml on main for that commit). Pin a released version."; exit 1
           fi
-          if [ -f .claude/settings.json ]; then
-            refs=$(jq -r --arg repo "$FACTORY_REPO" '.extraKnownMarketplaces // {} | .[] | .source
-              | select((.repo // "" | ascii_downcase) == ($repo | ascii_downcase)) | .ref // "(none)"' .claude/settings.json)
-            for ref in $refs; do
-              if [ "$ref" != "$FACTORY_REF" ]; then
-                echo "::error::.claude/settings.json pins the factory plugin to $ref, but FACTORY_REF is $FACTORY_REF. Pin both to the same release."; exit 1
-              fi
-            done
-          fi
-          echo "Factory pin $FACTORY_REF is release $pinned."
+          echo "factory-sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Factory pin $FACTORY_REF is release $pinned, commit $sha."
 
       # Sparse patterns use gitignore syntax: `./x` or `x//y` match nothing (#117), so build a clean path.
       - name: Work out the config paths
@@ -166,6 +174,56 @@ jobs:
           echo "app-config=$app" >> "$GITHUB_OUTPUT"
           echo "repo-config=$repo" >> "$GITHUB_OUTPUT"
 
+      - name: Get the factory
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FACTORY_REPO }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || steps.pin.outputs.factory-sha }}
+          path: .factory-tool
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the orchestrator
+        working-directory: .factory-tool
+        run: npm ci && npm run build -w orchestrator
+
+      # Agents run the plugin in .claude/settings.json, so it must be the release verified above, however its
+      # marketplace is written (#147). The settings are only read as data. Refuses what it can't read.
+      - name: Check the plugin marketplaces
+        if: env.FACTORY_REPO != github.repository
+        env:
+          FACTORY_DIR: ${{ github.workspace }}/.factory-tool
+          FACTORY_SHA: ${{ steps.pin.outputs.factory-sha }}
+        run: |
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/marketplace-pin.js" --repo "$FACTORY_REPO" --ref "$FACTORY_REF" \
+            --sha "$FACTORY_SHA" "$GITHUB_WORKSPACE"
+
+      # Which ticket this PR is for: only the link the factory recorded on the PR, never its description, branch or
+      # author (#163, ADR 0018). Worked out once, here, and every job uses it. With no link, or one that can't be
+      # trusted, it is the PR's own number, so no ticket is charged or changed.
+      - name: Find the PR's work item
+        id: item
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          bin="$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin/pr-link.js"
+          if [ ! -f "$bin" ]; then
+            echo "::warning::This factory gate predates PR links (#163); the PR counts under its own number."
+            echo "work-item=#$PR_NUMBER" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node "$bin" show --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" > "$RUNNER_TEMP/item.json"
+          cat "$RUNNER_TEMP/item.json"
+          echo "work-item=$(jq -r .work_item "$RUNNER_TEMP/item.json")" >> "$GITHUB_OUTPUT"
+          echo "problem=$(jq -r '.problem // ""' "$RUNNER_TEMP/item.json")" >> "$GITHUB_OUTPUT"
+          jq -r 'if .problem then "::warning::" + .problem + ". No agent will review this PR until a person sorts it out."
+            elif .linked then empty
+            else "::notice::This PR is not linked to a ticket, so it counts under its own number. Link it with the Factory link workflow." end' "$RUNNER_TEMP/item.json"
+
   # Never runs the PR's code: no install, no tests, no build. Only factory code and verified scanners.
   scan:
     name: trusted-scans
@@ -187,7 +245,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FACTORY_REPO }}
-          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || needs.gate-inputs.outputs.factory-sha || env.FACTORY_REF }}
           path: .factory-tool
           persist-credentials: false
 
@@ -226,12 +284,11 @@ jobs:
         id: results
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          WORK_ITEM: ${{ needs.gate-inputs.outputs.work-item }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           bin="$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin"
-          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
-          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          item="${WORK_ITEM:-#$PR_NUMBER}"
           # The verdict job judges these results; here only record them and their hash.
           node "$bin/checks.js" --part trusted --work-item "$item" --revision "$HEAD_SHA" \
             --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/trusted.json" || true
@@ -263,7 +320,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FACTORY_REPO }}
-          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || needs.gate-inputs.outputs.factory-sha || env.FACTORY_REF }}
           path: .factory-tool
           persist-credentials: false
 
@@ -294,12 +351,11 @@ jobs:
       - name: Run the app's checks
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          WORK_ITEM: ${{ needs.gate-inputs.outputs.work-item }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           bin="$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin"
-          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
-          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          item="${WORK_ITEM:-#$PR_NUMBER}"
           node "$bin/checks.js" --part untrusted --work-item "$item" --revision "$HEAD_SHA" \
             --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/untrusted.json" || true
           cat "$RUNNER_TEMP/untrusted.json"
@@ -329,7 +385,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FACTORY_REPO }}
-          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || needs.gate-inputs.outputs.factory-sha || env.FACTORY_REF }}
           path: .factory-tool
           persist-credentials: false
 
@@ -395,15 +451,14 @@ jobs:
       - name: Decide the checks verdict
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          WORK_ITEM: ${{ needs.gate-inputs.outputs.work-item }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           INPUTS_RESULT: ${{ needs.gate-inputs.result }}
           SCAN_RESULT: ${{ needs.scan.result }}
           TRUSTED_SHA256: ${{ needs.scan.outputs.results-sha256 }}
         run: |
           bin="$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin"
-          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
-          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          item="${WORK_ITEM:-#$PR_NUMBER}"
           trusted="$RUNNER_TEMP/trusted/trusted.json"
           # Any job in this run can upload an artifact, but only trusted-scans can set its own outputs: use the
           # scan results only if that job succeeded and they are the bytes it hashed (ADR 0015).
@@ -456,9 +511,11 @@ jobs:
           persist-credentials: false
 
       # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
-      # workflow made, with the live-eval report attached, or the commit SHA of one. A tag alone proves
-      # nothing. The plugin pin in .claude/settings.json must be the same ref, or agents run unchecked code.
+      # workflow made, or the commit SHA of one. A name proves nothing, so the eval report's signed build
+      # provenance must show that release.yml on main made it from this exact commit (#146, ADR 0018).
+      # Later steps check out that commit, not the tag, and "Check the plugin marketplaces" runs from it.
       - name: Check the factory pin is a release
+        id: pin
         if: env.FACTORY_REPO != github.repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -475,22 +532,20 @@ jobs:
             release=$(gh api "repos/$FACTORY_REPO/releases/tags/$tag" 2> /dev/null) || continue
             jq -e '(.draft | not) and (.prerelease | not) and .author.login == "github-actions[bot]"
               and any(.assets[]; .name == "evals-latest.json")' <<< "$release" > /dev/null || continue
-            sha=$(gh api "repos/$FACTORY_REPO/commits/$tag" 2> /dev/null | jq -r .sha) || continue
-            if [ "$FACTORY_REF" = "$tag" ] || [ "$FACTORY_REF" = "$sha" ]; then pinned="$tag"; break; fi
+            sha=$(gh api "repos/$FACTORY_REPO/commits/tags/$tag" 2> /dev/null | jq -r .sha) || continue
+            if [ "$FACTORY_REF" != "$tag" ] && [ "$FACTORY_REF" != "$sha" ]; then continue; fi
+            report=$(mktemp -d)
+            gh release download "$tag" --repo "$FACTORY_REPO" --pattern evals-latest.json --dir "$report" || continue
+            gh attestation verify "$report/evals-latest.json" --repo "$FACTORY_REPO" \
+              --signer-workflow "$FACTORY_REPO/.github/workflows/release.yml" --source-ref refs/heads/main \
+              --source-digest "$sha" --signer-digest "$sha" --deny-self-hosted-runners || continue
+            pinned="$tag"; break
           done
           if [ -z "$pinned" ]; then
-            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (no GitHub Release made by the release workflow with evals-latest.json). Pin a released version."; exit 1
+            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (it needs a GitHub Release whose evals-latest.json has build provenance from release.yml on main for that commit). Pin a released version."; exit 1
           fi
-          if [ -f .claude/settings.json ]; then
-            refs=$(jq -r --arg repo "$FACTORY_REPO" '.extraKnownMarketplaces // {} | .[] | .source
-              | select((.repo // "" | ascii_downcase) == ($repo | ascii_downcase)) | .ref // "(none)"' .claude/settings.json)
-            for ref in $refs; do
-              if [ "$ref" != "$FACTORY_REF" ]; then
-                echo "::error::.claude/settings.json pins the factory plugin to $ref, but FACTORY_REF is $FACTORY_REF. Pin both to the same release."; exit 1
-              fi
-            done
-          fi
-          echo "Factory pin $FACTORY_REF is release $pinned."
+          echo "factory-sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Factory pin $FACTORY_REF is release $pinned, commit $sha."
 
       # The gate (checks stage, risk tiering, review prompt and parser) always comes from a separate
       # checkout, never from the PR under review (#72). App repos use the pinned FACTORY_REF; the
@@ -499,7 +554,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FACTORY_REPO }}
-          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || steps.pin.outputs.factory-sha }}
           path: .factory-tool
           persist-credentials: false
 
@@ -517,6 +572,31 @@ jobs:
         working-directory: ${{ env.FACTORY_DIR }}
         run: npm ci && npm run build -w orchestrator
 
+      # Agents run the plugin in .claude/settings.json, so it must be the release verified above, however its
+      # marketplace is written (#147). The settings are only read as data. Refuses what it can't read.
+      - name: Check the plugin marketplaces
+        if: env.FACTORY_REPO != github.repository
+        env:
+          FACTORY_DIR: ${{ github.workspace }}/.factory-tool
+          FACTORY_SHA: ${{ steps.pin.outputs.factory-sha }}
+        run: |
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/marketplace-pin.js" --repo "$FACTORY_REPO" --ref "$FACTORY_REF" \
+            --sha "$FACTORY_SHA" "$GITHUB_WORKSPACE"
+
+      # The factory's link and the PR's description disagree, or the link can't be trusted: escalate, and act on
+      # neither ticket. "Post the review" puts this on the PR (#163).
+      - name: Stop if the PR's work item is in doubt
+        env:
+          PROBLEM: ${{ needs.gate-inputs.outputs.work-item-problem }}
+        run: |
+          if [ -n "$PROBLEM" ]; then
+            mkdir -p "$REVIEW_DIR"
+            printf '## Factory review: not run\n\nThe factory cannot tell which ticket this PR is for: %s.\n\nNo ticket was charged or changed. A person needs to correct the description or the link, then re-add the label.\n' \
+              "$PROBLEM" > "$REVIEW_DIR/summary.md"
+            echo "::error::$PROBLEM"
+            exit 1
+          fi
+
       # Tier rules, escalation and the cost cap come from the base branch, never the PR (#114, ADR 0015).
       - name: Write the base config
         env:
@@ -528,13 +608,11 @@ jobs:
 
       - name: Build the reviewer prompt
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          WORK_ITEM: ${{ needs.gate-inputs.outputs.work-item }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" prompt \
-            --base "origin/$BASE_REF" --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md" \
+            --base "origin/$BASE_REF" --work-item "$WORK_ITEM" \
             --out "$REVIEW_DIR" --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE" | tee "$REVIEW_DIR.risk.json"
           bytes=$(wc -c < "$REVIEW_DIR/prompt.md")
           if [ "$bytes" -gt "$MAX_PROMPT_BYTES" ]; then
@@ -550,10 +628,10 @@ jobs:
         if: env.SKIP_MODEL != '1'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          WORK_ITEM: ${{ needs.gate-inputs.outputs.work-item }}
         run: |
           bin="$FACTORY_DIR/orchestrator/dist/src/bin"
-          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          item="$WORK_ITEM"
           # Already paused on a limit (#138): don't try again until it resumes. A gate from before #138 has no pause.js.
           if [ -f "$bin/pause.js" ]; then
             code=0
@@ -616,11 +694,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          WORK_ITEM: ${{ needs.gate-inputs.outputs.work-item }}
         run: |
           if [ ! -f "$REVIEW_DIR/limit.json" ]; then echo "Already paused."; exit 0; fi
           bin="$FACTORY_DIR/orchestrator/dist/src/bin"
-          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
-          node "$bin/pause.js" apply --task "$item" --limit "$REVIEW_DIR/limit.json" --run "$GITHUB_RUN_ID" --pr "$PR_NUMBER" \
+          node "$bin/pause.js" apply --task "$WORK_ITEM" --limit "$REVIEW_DIR/limit.json" --run "$GITHUB_RUN_ID" --pr "$PR_NUMBER" \
             --markdown "$REVIEW_DIR/summary.md" --config "$RUNNER_TEMP/repo-config.yml" \
             --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS"
 
@@ -658,10 +736,10 @@ jobs:
         if: always() && env.MODEL_CALLED == '1'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          WORK_ITEM: ${{ needs.gate-inputs.outputs.work-item }}
         run: |
           bin="$FACTORY_DIR/orchestrator/dist/src/bin"
-          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          item="$WORK_ITEM"
           limit=()
           if [ -f "$REVIEW_DIR/limit.json" ]; then limit=(--limit "$REVIEW_DIR/limit.json"); fi
           node "$bin/usage.js" record-reply --task "$item" --stage review --model "$REVIEW_MODEL" --reply "$REVIEW_DIR/reply.json" "${limit[@]}" \

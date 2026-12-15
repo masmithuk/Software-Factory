@@ -10,8 +10,8 @@ export interface GitHubIssue {
 }
 
 export interface IssuesApi extends IssueCommentApi {
-  /** Every issue comment in the repo updated since then. */
-  listSince(since: Date): Promise<IssueComment[]>;
+  /** The `wanted` issue comments in the repo updated since then, with their edit history (ADR 0018). */
+  listSince(since: Date, wanted: (c: IssueComment) => boolean): Promise<IssueComment[]>;
   /** Open issues and PRs with this label. */
   listByLabel(label: string): Promise<GitHubIssue[]>;
   addLabel(issue: number, label: string): Promise<void>;
@@ -58,9 +58,17 @@ export function githubIssuesApi(o: GitHubCommentApiOptions): IssuesApi {
   }
   interface RawIssue { number: number; body?: string | null; labels?: ({ name?: string } | string)[]; user?: { login?: string } | null }
 
+  const comments = githubIssueCommentApi(o);
   return {
-    ...githubIssueCommentApi(o),
-    listSince: (since) => pages<IssueComment>(`/issues/comments?since=${encodeURIComponent(since.toISOString())}&sort=created&direction=asc`),
+    ...comments,
+    // REST can list a whole repo's comments, but only GraphQL says who edited one.
+    listSince: async (since, wanted) => {
+      const found = await pages<IssueComment>(`/issues/comments?since=${encodeURIComponent(since.toISOString())}&sort=created&direction=asc`);
+      return comments.byId(found.filter(wanted).map((c) => {
+        if (!c.node_id) throw new Error("GitHub GET /issues/comments: unexpected response");
+        return c.node_id;
+      }));
+    },
     listByLabel: async (label) =>
       (await pages<RawIssue>(`/issues?state=open&labels=${encodeURIComponent(label)}`)).map((i) => ({
         number: i.number,

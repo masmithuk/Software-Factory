@@ -62,10 +62,13 @@ Update your copy first. Agents can't do this part:
 git switch main
 git pull
 git switch -c feat/42-future-date-error
+node "$FACTORY/orchestrator/dist/src/bin/work-item.js" set '#42' "$APP"
 claude
 ```
 
-**Put the ticket number in the branch name**, as `feat/42-…` or `fix/42-…`. That's how the factory knows which ticket to count token use against. Without it, nothing is counted and the cost cap doesn't apply on your machine.
+**Set the ticket with `work-item set`** before you start Claude. That's how the factory knows which ticket to count token use against. Claude can't do it for you. (`$FACTORY` and `$APP` are set as in [step 2 of setup](getting-started.md#2-pick-a-release-and-get-the-factory).) The number in the branch name is only for people: agents can change branches, so it isn't used.
+
+**No ticket?** Run the same command with `clear` in place of `set '#42'`. Work with no ticket shares one total, under the same cap.
 
 **Use a fresh session for every ticket.** An old conversation costs tokens on every turn and confuses the work. Close the session once the PR is open.
 
@@ -85,7 +88,15 @@ Claude can't finish while files have changed since the last passing test run. Af
 
 ## 3. Open a PR
 
-Ask Claude to push the branch and open the PR using the template, or do it yourself. The description must contain `Closes #42`. The factory uses that to find the ticket.
+Ask Claude to push the branch and open the PR using the template, or do it yourself. The description must contain `Closes #42`, so GitHub closes the ticket when you merge.
+
+**Then link the PR to the ticket.** The factory doesn't take the description's word for it. You need write access:
+
+```sh
+gh workflow run factory-link.yml -f pr=57 -f work_item=42
+```
+
+This leaves one comment on the PR. Don't edit it. Without a link the PR is still checked and reviewed, but under its own number, and nothing is recorded on the ticket.
 
 When Claude pushes, git may print `update_ref failed`. The push still worked: the sandbox only stops git noting it locally.
 

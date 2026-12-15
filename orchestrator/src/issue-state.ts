@@ -8,6 +8,9 @@
 //
 // Trust: only a comment written by one of the factory's own accounts (`trustedAuthors`, e.g. the
 // workflow token's `github-actions[bot]`) is read. Look-alike comments by anyone else are ignored.
+// The author is only a name, though: anyone with write access can edit the factory's comment. So its
+// whole edit history and its content are checked too, and a comment someone else edited is an error,
+// never "no state" (#157, ADR 0018).
 // History is append-only: a save that would rewrite or drop earlier history is refused.
 import { CATEGORIES, type Category, type Finding, type RiskTier, type Severity, type WorkItemId } from "./contracts.js";
 import {
@@ -308,7 +311,7 @@ export function renderStateComment(p: PublicState): string {
   if (errs.length) throw new Error(`refusing to write state outside the public allow-list: ${errs.slice(0, 5).join("; ")}`);
   return [
     STATE_COMMENT_MARKER,
-    `**Factory work-item state** for ${p.id}. Written by the factory; edits by anyone else are ignored.`,
+    `**Factory work-item state** for ${p.id}. Written by the factory. If it is edited by anyone else, the factory stops trusting it and the item stops.`,
     "",
     "```json",
     fencedJson(p),
@@ -335,7 +338,13 @@ export function parseStateComment(body: string): PublicState {
   }
   const errs = publicStateErrors(data);
   if (errs.length) throw new Error(`state comment is not valid public state: ${errs.slice(0, 5).join("; ")}`);
-  return data as PublicState;
+  const state = data as PublicState;
+  // Each step starts where the last one ended, and the state is where the last one led.
+  const steps = state.history;
+  if (steps.some((h, i) => i > 0 && h.from !== steps[i - 1]!.to) || (steps.length > 0 && steps.at(-1)!.to !== state.state)) {
+    throw new Error("state comment's state doesn't follow from its own history");
+  }
+  return state;
 }
 
 // ---- the store ----
@@ -344,13 +353,27 @@ export interface IssueComment {
   id: number;
   body?: string | null;
   user?: { login?: string; type?: string } | null;
+  /** Everyone who has ever edited it, oldest first or not. Empty: never edited. Missing: not known, so not trusted. */
+  editors?: readonly string[];
+  /** False only if its text and every earlier version are known, and none was a factory record. */
+  mayBeRecord?: boolean;
+  /** GraphQL id, as REST gives it. */
+  node_id?: string;
 }
+
+/** The comments the factory takes facts from. Its other comments are only for people to read. */
+const RECORD_MARKER = /<!--\s*factory-(?:state|usage|link)\b/;
 
 /** The three GitHub calls the store needs. */
 export interface IssueCommentApi {
   list(issue: number): Promise<IssueComment[]>;
   create(issue: number, body: string): Promise<IssueComment>;
   update(commentId: number, body: string): Promise<IssueComment>;
+}
+
+export interface CommentsById {
+  /** Comments by GraphQL id, with their edit history. Throws if any can't be read. */
+  byId(ids: readonly string[]): Promise<IssueComment[]>;
 }
 
 export interface IssueStateStoreOptions {
@@ -363,19 +386,69 @@ function sameEntries(a: readonly unknown[], b: readonly unknown[]): boolean {
   return a.every((x, i) => JSON.stringify(x) === JSON.stringify(b[i]));
 }
 
-/** Whether a comment was written by one of the factory's own accounts. Throws if there are none to trust. */
-export function trustedCommentFilter(authors: readonly string[] = DEFAULT_TRUSTED_AUTHORS): (c: IssueComment) => boolean {
+function trustedLogins(authors: readonly string[] = DEFAULT_TRUSTED_AUTHORS): string[] {
   const trusted = authors.map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (!trusted.length) throw new Error("issue-comment store needs at least one trusted author");
+  return trusted;
+}
+
+export interface RecordRules {
+  trustedAuthors?: readonly string[];
+  /** The factory changes this kind of record in place. Others are written once, so any edit is refused. */
+  editable: boolean;
+}
+
+/**
+ * Whether one of the factory's own accounts wrote a comment. Enough to find a notice the factory may edit again,
+ * never to believe what it says: for that, `factoryRecords` or `checkRecords`.
+ */
+export function trustedCommentFilter(authors?: readonly string[]): (c: IssueComment) => boolean {
+  const trusted = trustedLogins(authors);
   return (c) => trusted.includes((c.user?.login ?? "").toLowerCase());
+}
+
+/**
+ * The records among `comments` that the factory wrote and nobody else has changed. Throws if one was changed, or if
+ * that can't be told: an edit can also take a record's marker out, so it can't just be skipped (#157).
+ * Every record the factory reads from GitHub goes through here.
+ */
+export function checkRecords(
+  comments: readonly IssueComment[],
+  isRecord: (body: string | null | undefined) => boolean,
+  rules: RecordRules,
+  where: string,
+): IssueComment[] {
+  const trusted = trustedLogins(rules.trustedAuthors);
+  const ours = comments.filter(trustedCommentFilter(rules.trustedAuthors)).filter((c) => c.mayBeRecord !== false);
+  for (const c of ours) {
+    if (!c.editors) throw new Error(`the edit history of comment ${c.id} ${where} could not be read`);
+    const others = c.editors.filter((e) => !trusted.includes(e.toLowerCase()));
+    if (others.length) {
+      throw new Error(`factory comment ${c.id} ${where} was edited by ${[...new Set(others)].join(", ")}, so it can't be trusted; a person needs to look at it`);
+    }
+    if (!rules.editable && c.editors.length && isRecord(c.body)) {
+      throw new Error(`factory record ${c.id} ${where} was edited, and the factory never edits one; a person needs to look at it`);
+    }
+  }
+  return ours.filter((c) => isRecord(c.body));
+}
+
+/** `checkRecords` on one issue or PR. */
+export async function factoryRecords(
+  api: Pick<IssueCommentApi, "list">,
+  issue: number,
+  isRecord: (body: string | null | undefined) => boolean,
+  rules: RecordRules,
+): Promise<IssueComment[]> {
+  return checkRecords(await api.list(issue), isRecord, rules, `on issue #${issue}`);
 }
 
 /** `StateStore` on the work item's own issue: issue number = work-item id. */
 export function issueCommentStateStore(o: IssueStateStoreOptions): StateStore {
-  const isTrusted = trustedCommentFilter(o.trustedAuthors);
+  const rules = { editable: true, trustedAuthors: trustedLogins(o.trustedAuthors) };
 
   async function find(id: WorkItemId): Promise<{ comment: IssueComment; state: PublicState } | undefined> {
-    const ours = (await o.api.list(Number(id.slice(1)))).filter((c) => isStateComment(c.body) && isTrusted(c));
+    const ours = await factoryRecords(o.api, Number(id.slice(1)), isStateComment, rules);
     if (ours.length > 1) throw new Error(`more than one factory state comment on issue ${id}; a person must remove the extra one`);
     const comment = ours[0];
     if (!comment) return undefined;
@@ -426,10 +499,54 @@ export interface GitHubCommentApiOptions {
   fetch?: typeof globalThis.fetch;
 }
 
-/** `IssueCommentApi` on the GitHub REST API. Needs `issues: write` only. */
-export function githubIssueCommentApi(o: GitHubCommentApiOptions): IssueCommentApi {
+// GraphQL, because REST doesn't say who edited a comment. The text and its history come in one reply, so
+// they can't be from different moments.
+const EDITS = "pageInfo { hasNextPage endCursor } nodes { diff editor { __typename login } }";
+const COMMENT = `id fullDatabaseId body lastEditedAt includesCreatedEdit
+    author { __typename login }
+    editor { __typename login }
+    userContentEdits(first: 50) { ${EDITS} }`;
+const COMMENT_PAGE = `comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${COMMENT} } }`;
+const COMMENTS_BY_ID = `query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { ${COMMENT} } } }`;
+const LIST_COMMENTS = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    issueOrPullRequest(number: $number) { ... on Issue { ${COMMENT_PAGE} } ... on PullRequest { ${COMMENT_PAGE} } }
+  }
+}`;
+const MORE_EDITS = `query($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on IssueComment { userContentEdits(first: 100, after: $after) { ${EDITS} } }
+  }
+}`;
+
+interface Connection<T> { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: T[] }
+type Actor = { __typename: string; login: string } | null;
+/** `diff`: what the edit left or changed. Null if a person has deleted that version. */
+type Edits = Connection<{ diff: string | null; editor: Actor }>;
+interface CommentNode {
+  id: string;
+  fullDatabaseId: string | number;
+  body: string;
+  lastEditedAt: string | null;
+  includesCreatedEdit: boolean;
+  author: Actor;
+  editor: Actor;
+  userContentEdits: Edits | null;
+}
+
+/** REST calls an app's account `name[bot]`; GraphQL gives `name` and says it is a Bot. A deleted account is null. */
+const loginOf = (a: Actor): string => (!a ? "(unknown account)" : a.__typename === "Bot" ? `${a.login.replace(/\[bot\]$/, "")}[bot]` : a.login);
+
+/** Most pages read for one issue or one comment's history before giving up. */
+const MAX_PAGES = 50;
+
+/** `IssueCommentApi` on GitHub: reads through GraphQL, writes through REST. Needs `issues: write` only. */
+export function githubIssueCommentApi(o: GitHubCommentApiOptions): IssueCommentApi & CommentsById {
   const doFetch = o.fetch ?? globalThis.fetch;
-  const base = `${(o.apiUrl ?? "https://api.github.com").replace(/\/$/, "")}/repos/${encodeURIComponent(o.owner)}/${encodeURIComponent(o.repo)}`;
+  const root = (o.apiUrl ?? "https://api.github.com").replace(/\/$/, "");
+  const base = `${root}/repos/${encodeURIComponent(o.owner)}/${encodeURIComponent(o.repo)}`;
+  // Enterprise Server: https://host/api/v3 and https://host/api/graphql.
+  const graphqlUrl = /\/api\/v3$/.test(root) ? root.replace(/v3$/, "graphql") : `${root}/graphql`;
   const headers = {
     Accept: "application/vnd.github+json",
     Authorization: `Bearer ${o.token}`,
@@ -441,16 +558,55 @@ export function githubIssueCommentApi(o: GitHubCommentApiOptions): IssueCommentA
     if (!res.ok) throw new Error(`GitHub ${init.method ?? "GET"} comments failed: HTTP ${res.status}`);
     return (await res.json()) as T;
   }
+  async function query<T>(text: string, variables: Record<string, unknown>): Promise<T> {
+    const r = await call<{ data?: T | null; errors?: unknown[] }>(graphqlUrl, { method: "POST", body: JSON.stringify({ query: text, variables }) });
+    if (r.errors?.length || !r.data) throw new Error("GitHub comments: the query was refused");
+    return r.data;
+  }
+  /** The comment, with everyone who edited it and whether it ever was a record. */
+  async function withHistory(c: CommentNode): Promise<IssueComment> {
+    const found: string[] = [];
+    const versions: (string | null)[] = [];
+    let edits = c.userContentEdits;
+    for (let page = 1; edits; page++) {
+      found.push(...edits.nodes.map((e) => loginOf(e.editor)));
+      versions.push(...edits.nodes.map((e) => e.diff));
+      if (!edits.pageInfo.hasNextPage) break;
+      if (page >= MAX_PAGES) throw new Error(`comment ${c.fullDatabaseId} has too many edits to check`);
+      const more: { node: { userContentEdits: Edits | null } | null } = await query(MORE_EDITS, { id: c.id, after: edits.pageInfo.endCursor });
+      if (!more.node?.userContentEdits) throw new Error("GitHub comments: unexpected response");
+      edits = more.node.userContentEdits;
+    }
+    // Edited, but the history doesn't include the last edit: count it too.
+    if (c.lastEditedAt && !found.includes(loginOf(c.editor))) found.push(loginOf(c.editor));
+    const whole = !c.lastEditedAt || (c.includesCreatedEdit && versions.length > 0 && versions.every((v) => typeof v === "string"));
+    const mayBeRecord = !whole || [c.body, ...versions].some((v) => RECORD_MARKER.test(v ?? ""));
+    return { id: Number(c.fullDatabaseId), body: c.body, user: { login: loginOf(c.author) }, editors: found, mayBeRecord };
+  }
   return {
     async list(issue) {
       const all: IssueComment[] = [];
-      for (let page = 1; page <= 50; page++) {
-        const batch = await call<IssueComment[]>(`${base}/issues/${issue}/comments?per_page=100&page=${page}`);
-        if (!Array.isArray(batch)) throw new Error("GitHub comments: unexpected response");
-        all.push(...batch);
-        if (batch.length < 100) return all;
+      let after: string | null = null;
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const data: { repository: { issueOrPullRequest: { comments: Connection<CommentNode> } | null } | null } =
+          await query(LIST_COMMENTS, { owner: o.owner, repo: o.repo, number: issue, after });
+        const comments = data.repository?.issueOrPullRequest?.comments;
+        if (!Array.isArray(comments?.nodes)) throw new Error("GitHub comments: unexpected response");
+        for (const c of comments.nodes) all.push(await withHistory(c));
+        if (!comments.pageInfo.hasNextPage) return all;
+        after = comments.pageInfo.endCursor;
       }
       throw new Error(`issue #${issue} has too many comments to search for state`);
+    },
+    async byId(ids) {
+      const all: IssueComment[] = [];
+      for (let at = 0; at < ids.length; at += 100) {
+        const some = ids.slice(at, at + 100);
+        const { nodes } = await query<{ nodes: (Partial<CommentNode> | null)[] }>(COMMENTS_BY_ID, { ids: some });
+        if (nodes?.length !== some.length || nodes.some((n) => !n?.fullDatabaseId)) throw new Error("GitHub comments: some could not be read");
+        for (const c of nodes) all.push(await withHistory(c as CommentNode));
+      }
+      return all;
     },
     create: (issue, body) => call(`${base}/issues/${issue}/comments`, { method: "POST", body: JSON.stringify({ body }) }),
     update: (id, body) => call(`${base}/issues/comments/${id}`, { method: "PATCH", body: JSON.stringify({ body }) }),

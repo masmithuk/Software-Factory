@@ -33,16 +33,17 @@ class FakeGitHub implements IssuesApi {
   async list(n: number) { return this.comments.get(n) ?? []; }
   async create(n: number, body: string, login = BOT) {
     this.fail("comment");
-    const c = { id: this.next++, body, user: { login } };
+    const c: IssueComment = { id: this.next++, body, user: { login }, editors: [] };
     this.comments.set(n, [...(this.comments.get(n) ?? []), c]);
     return c;
   }
   async update(id: number, body: string) {
     const c = [...this.comments.values()].flat().find((x) => x.id === id)!;
     c.body = body;
+    c.editors = [...c.editors!, BOT];
     return c;
   }
-  async listSince() { return [...this.comments.values()].flat(); }
+  async listSince(_: Date, wanted: (c: IssueComment) => boolean) { return [...this.comments.values()].flat().filter(wanted); }
   async listByLabel(label: string) { return [...this.issues.values()].filter((i) => i.open && i.labels.includes(label)); }
   async addLabel(n: number, label: string) { this.fail("label"); this.issue(n).labels.push(label); }
   async removeLabel(n: number, label: string) { const i = this.issue(n); i.labels = i.labels.filter((l) => l !== label); }
@@ -66,7 +67,7 @@ beforeEach(() => {
 });
 const deps = (now = NOW): PauseDeps => ({
   store: issueCommentStateStore({ api: gh }), usage: issueCommentUsageStore({ api: gh }),
-  isTrusted: (c) => c.user?.login === BOT, github: gh, config, now,
+  trustedAuthors: [BOT], github: gh, config, now,
 });
 const seed = (id: WorkItemId, extra: Partial<WorkItem> = {}) => deps().store.save({ ...newWorkItem(id), state: "review", ...extra });
 const load = (id: WorkItemId) => deps().store.load(id);

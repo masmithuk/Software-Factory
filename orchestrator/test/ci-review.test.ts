@@ -13,7 +13,6 @@ import {
   prepareCiReview,
   replyText,
   summariseReview,
-  workItemFromPr,
 } from "../src/ci-review.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { buildReviewBrief, CHECKLISTS } from "../src/review.js";
@@ -38,15 +37,6 @@ describe("parseNumstat", () => {
       { path: "src/new/b.ts", changed_lines: 4 },
       { path: "y.md", changed_lines: 1 },
     ]);
-  });
-});
-
-describe("workItemFromPr", () => {
-  it("uses the first closing keyword, else the PR number", () => {
-    expect(workItemFromPr("Summary\n\nCloses #20 and refs #3", 61)).toBe("#20");
-    expect(workItemFromPr("fixes #7", 61)).toBe("#7");
-    expect(workItemFromPr("Related to #20", 61)).toBe("#61");
-    expect(workItemFromPr(null, 61)).toBe("#61");
   });
 });
 
@@ -194,11 +184,9 @@ describe("review CLI", () => {
     g("commit", "-qm", "My plan: secret author reasoning");
   }, 120_000);
 
-  it("prompt writes the brief from the PR body's work item, without commit messages", () => {
+  it("prompt writes the brief for the work item it is given, without commit messages", () => {
     const out = join(repo, ".review");
-    const body = join(repo, "body.md");
-    writeFileSync(body, "Closes #9\n");
-    const r = run(["prompt", "--base", "main", "--pr-number", "61", "--pr-body-file", body, "--out", out]);
+    const r = run(["prompt", "--base", "main", "--work-item", "#9", "--out", out]);
     expect(r.code).toBe(0);
     expect(JSON.parse(r.out).tier).toBe("medium");
     const prompt = readFileSync(join(out, "prompt.md"), "utf8");
@@ -217,15 +205,11 @@ describe("review CLI", () => {
     expect(run(["parse", "--brief", join(out, "brief.json"), "--reply", join(out, "reply.json")]).code).toBe(2);
   });
 
-  it("work-item prints the PR's work item", () => {
-    const body = join(repo, "body.md");
-    writeFileSync(body, "Fixes #12\n");
-    expect(run(["work-item", "--pr-number", "61", "--pr-body-file", body]).out).toBe("#12\n");
-    expect(run(["work-item", "--pr-number", "61"]).out).toBe("#61\n");
-  });
-
   it("exits 2 on bad usage", () => {
     expect(run(["prompt", "--base", "main"]).code).toBe(2);
+    expect(run(["prompt", "--base", "main", "--out", join(repo, "o"), "--work-item", "9"]).code).toBe(2);
+    // #163: there is no way to have it read the PR's description.
+    expect(run(["prompt", "--base", "main", "--out", join(repo, "o"), "--pr-number", "61"]).code).toBe(2);
     expect(run(["nope"]).code).toBe(2);
   });
 });

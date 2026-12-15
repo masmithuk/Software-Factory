@@ -1,6 +1,6 @@
 # 0016. Guards are deny-by-default
 
-Date: 2026-12-15 · Status: Accepted (#141–#145; amends ADR 0011, 0012 and 0014)
+Date: 2026-12-15 · Status: Accepted (#141–#145; amends ADR 0011, 0012 and 0014; the cap's work item added by #160, ADR 0018)
 
 ## Context
 The re-review for #57 found five ways a guard could be skipped rather than beaten. They share one cause: each guard listed what to check, and anything not on the list went through.
@@ -22,6 +22,7 @@ Claude Code adds and renames tools often. A list of tools to check is out of dat
 5. **What the cap trusts is out of the sandbox's reach.**
    - The **usage log** is at `~/.software-factory/projects/<folder>-<hash>/usage.jsonl`, one per clone. The sandbox can't write outside the project; the settings also deny that folder by name, and protected-paths refuses file tools there. If the folder would be inside the project, the cap refuses.
    - The **cap** is the one merged on origin's default branch, as CI uses the base branch's (ADR 0015). The working copy is never read for it. A default branch with no config gives the default cap. No default branch in the clone is an error, so the call is refused.
+   - The **ticket** the cap counts is the one in `.factory/state/work-item.json`, never the branch's number (#160, ADR 0018).
    - Agents commit, so git's object store can't be read-only to them. `trusted-file.ts` therefore checks each object against its id, starting from the write-protected ref. The data guard reads clearance and markers the same way.
    - `.claude/settings.json` and `.claude/settings.local.json` are now never-paths for file tools too, as they already were for shell commands.
 

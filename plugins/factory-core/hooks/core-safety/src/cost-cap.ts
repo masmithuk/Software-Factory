@@ -2,7 +2,8 @@
 // PreToolUse. Counts the work item's capped tokens in the usage log, which the usage-recorder hook
 // writes outside the project (usage-log.ts), and blocks the call at or over
 // `caps.max_tokens_per_task` as merged on origin's default branch (trusted-file.ts): agents can
-// write neither (#142, ADR 0016). The block message carries the same `guard_tripped` cost-cap event
+// write neither (#142, ADR 0016). The work item comes from the orchestrator's state file, never the
+// branch name; work with no ticket shares one total under the same cap (#160, ADR 0018). The block message carries the same `guard_tripped` cost-cap event
 // as `usage check`, for the agent to hand to the orchestrator.
 // A safety hook: it fails closed (ADR 0012). A log, config or work item it can't read blocks the call (#143).
 // Then the monthly budget, if one is set there (#138): once every ticket's spend this month reaches
@@ -12,7 +13,7 @@ import { checkTool, toolsOfKind } from "./tools.js";
 import { readTrusted } from "./trusted-file.js";
 import { allow, block, str, type HookInput, type HookResult } from "./types.js";
 import { usageLogFile, usageRoot } from "./usage-log.js";
-import { activeWorkItem, realFs, type WorkItemFs, type WorkItemId } from "./work-item.js";
+import { activeWorkItem, NO_TICKET, realFs, type WorkItemFs, type WorkItemId } from "./work-item.js";
 
 const HOOK = "cost-cap";
 
@@ -175,9 +176,6 @@ export function costCap(input: HookInput, deps: CostCapDeps = fsDeps): HookResul
   try {
     const root = deps.projectDir(input.cwd ?? process.cwd());
     id = activeWorkItem(root, deps);
-    // No work item (e.g. a docs/<topic> branch outside the factory loop): the recorder writes no
-    // rows either, so there is no per-item cap to count against.
-    if (!id) return allow;
     const config = deps.trustedConfig(root);
     const log = deps.readFile(deps.usageLogFile(root)) ?? "";
     cap = parseMaxTokensPerTask(config) ?? DEFAULT_MAX_TOKENS_PER_TASK;
@@ -196,5 +194,6 @@ export function costCap(input: HookInput, deps: CostCapDeps = fsDeps): HookResul
     const detail = `${month} tokens used this month on this machine; the budget is ${budget} (budget.monthly_tokens)`;
     return refuse(what, detail, { type: "pause", cause: "budget", resume_at });
   }
-  return refuse(what, `${id} used ${total} tokens; cap is ${cap} (caps.max_tokens_per_task)`);
+  const who = id === NO_TICKET ? "work with no ticket" : id;
+  return refuse(what, `${who} used ${total} tokens; cap is ${cap} (caps.max_tokens_per_task)`);
 }

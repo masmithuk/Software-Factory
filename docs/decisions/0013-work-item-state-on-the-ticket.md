@@ -1,6 +1,6 @@
 # 0013. Work-item state lives on the work item's own issue
 
-Date: 2026-12-14 · Status: Accepted
+Date: 2026-12-14 · Status: Accepted (trust rule tightened by #157, ADR 0018)
 
 ## Context
 The orchestrator owns work-item state (ADR 0002), but in CI each run starts clean: nothing stored the
@@ -17,7 +17,7 @@ JSON between `<!-- factory-state v1 -->` and `<!-- /factory-state -->`.
   Enterprise can add an external store behind the same interface.
 - **Trust:** only a state comment written by the factory's own identity is read: `github-actions[bot]`
   (the workflow token) plus the accounts in `FACTORY_LOGINS`. Look-alike comments by anyone else are
-  ignored. Two factory state comments, or one that doesn't validate, is an error: the resume is
+  ignored. A factory comment that anyone else has ever edited is an error, not a missing one (ADR 0018). Two factory state comments, or one that doesn't validate, is an error: the resume is
   rejected with an explanatory comment and nothing changes.
 - **Save** updates that one comment in place. History and resolutions are append-only: a save that
   would rewrite or drop earlier entries is refused.
@@ -36,5 +36,5 @@ Needs only `issues: write`: no state commits, no `contents: write`, no external 
 as long as the issue, and every edit is visible in the comment's edit history, so it is auditable.
 The issue is not a full record: finding text and block details stay in the PR review comment, the
 escalation issue and local logs. Fork PRs get a read-only token, so they cannot write state.
-A person with write access can edit or delete the factory's comment; edits show in the history, and
-a comment that no longer validates stops the item safely rather than being guessed at.
+A person with write access can edit or delete the factory's comment. The store reads the edit history
+(through GraphQL, as REST doesn't have it), so an edit stops the item safely. A deletion can't be seen.

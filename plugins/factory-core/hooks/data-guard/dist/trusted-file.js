@@ -5,7 +5,7 @@
 // Keep identical copies in core-safety, data-guard and orchestrator (a test checks this). Node built-ins only.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-/** Same refs, in the same order, as DEFAULT_REFS in the data guard. */
+/** Where the default branch is looked up, in order. Only the first one present counts. */
 export const TRUSTED_REFS = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"];
 function git(root, args) {
     // GIT_* variables could point git at another repo or object store.
@@ -49,21 +49,21 @@ function treeEntry(tree, name, idBytes) {
     }
     return undefined;
 }
-/** The text of `path` at `ref`, or undefined if that commit has no such file. Throws if the ref is unset or anything doesn't match its id. */
-export function readAtRef(root, ref, path) {
-    const commit = resolveRef(root, ref);
-    if (!commit)
-        throw new Error(`${ref} is not in this clone`);
-    return readAtCommit(root, commit, path);
-}
-/** The file's text on origin's default branch, or undefined if that branch has no such file. */
-export function readTrusted(root, path) {
+/**
+ * The exact commit origin's default branch names: the first of TRUSTED_REFS in this clone. Everything is
+ * read from that one commit. A file it doesn't have is absent, whatever another ref says (#140, ADR 0018).
+ */
+export function trustedCommit(root) {
     for (const ref of TRUSTED_REFS) {
         const commit = resolveRef(root, ref);
         if (commit)
-            return readAtCommit(root, commit, path);
+            return commit;
     }
-    throw new Error(`origin's default branch is not in this clone, so ${path} can't be read from it; a person needs to run git fetch origin`);
+    throw new Error("origin's default branch is not in this clone; a person needs to run git fetch origin");
+}
+/** The file's text on origin's default branch, or undefined if that branch has no such file. Throws if anything doesn't match its id. */
+export function readTrusted(root, path) {
+    return readAtCommit(root, trustedCommit(root), path);
 }
 function resolveRef(root, ref) {
     try {

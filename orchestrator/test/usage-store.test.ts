@@ -12,12 +12,12 @@ const entry = (input = 100, work_item: UsageEntry["work_item"] = "#132"): UsageE
   tokens: { input, output: 0 }, outcome: "ok",
 });
 
-function issue(seed: { body: string; login: string }[] = []) {
-  const all: IssueComment[] = seed.map((c, i) => ({ id: i + 1, body: c.body, user: { login: c.login } }));
+function issue(seed: { body: string; login: string; editors?: string[] }[] = []) {
+  const all: IssueComment[] = seed.map((c, i) => ({ id: i + 1, body: c.body, user: { login: c.login }, editors: c.editors ?? [] }));
   const api: IssueCommentApi = {
     list: () => Promise.resolve(all),
     create: (_, body) => {
-      const c = { id: all.length + 1, body, user: { login: "github-actions[bot]" } };
+      const c = { id: all.length + 1, body, user: { login: "github-actions[bot]" }, editors: [] };
       all.push(c);
       return Promise.resolve(c);
     },
@@ -59,6 +59,18 @@ describe("issueCommentUsageStore", () => {
     const r = await checkSpend(() => store.list("#132"), "the usage records", "#132", DEFAULT_CONFIG);
     expect(r).toMatchObject({ ok: false, event: { guard: "cost-cap", detail: expect.stringMatching(/could not read/) } });
   });
+});
+
+describe("#157: an edited usage record is refused, not counted or skipped", () => {
+  const refused = async (c: { body: string; login: string; editors: string[] }, trustedAuthors = [BOT]) => {
+    const store = issueCommentUsageStore({ api: issue([c]).api, trustedAuthors });
+    const r = await checkSpend(() => store.list("#132"), "the usage records", "#132", DEFAULT_CONFIG);
+    expect(r).toMatchObject({ ok: false, event: { guard: "cost-cap", detail: expect.stringMatching(/edited/) } });
+  };
+  it("by someone else", () => refused({ body: renderUsageComment(entry(1)), login: BOT, editors: ["synthetic-maintainer"] }));
+  it("variant: with the marker taken out", () => refused({ body: "", login: BOT, editors: ["synthetic-maintainer"] }));
+  it("variant: by a factory account, because the factory never edits one", () =>
+    refused({ body: renderUsageComment(entry(1)), login: BOT, editors: ["synthetic-factory"] }, [BOT, "synthetic-factory"]));
 });
 
 describe("replyUsage", () => {

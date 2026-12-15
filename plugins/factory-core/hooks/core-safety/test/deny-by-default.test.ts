@@ -210,14 +210,13 @@ describe("#143: the cost cap refuses what it can't read", () => {
     ["a folder", (f: string) => mkdirSync(f)],
   ])("work-item.json is %s", (_, make) => {
     for (const branch of ["docs/topic", "feat/7-x"]) {
-      const r = makeRepo({ branch });
-      mkdirSync(join(r.root, ".factory/state"), { recursive: true });
+      const r = makeRepo({ branch, workItem: null });
       make(join(r.root, ".factory/state/work-item.json"));
       refused(r);
     }
   });
 
-  it("variant: the branch can't be read", () => {
+  it("variant: git's HEAD can't be read", () => {
     const r = makeRepo();
     rmSync(join(r.root, ".git/HEAD"));
     mkdirSync(join(r.root, ".git/HEAD"));

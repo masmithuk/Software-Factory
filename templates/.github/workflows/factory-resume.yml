@@ -66,9 +66,11 @@ jobs:
           persist-credentials: false
 
       # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
-      # workflow made, with the live-eval report attached, or the commit SHA of one. A tag alone proves
-      # nothing. The plugin pin in .claude/settings.json must be the same ref, or agents run unchecked code.
+      # workflow made, or the commit SHA of one. A name proves nothing, so the eval report's signed build
+      # provenance must show that release.yml on main made it from this exact commit (#146, ADR 0018).
+      # Later steps check out that commit, not the tag, and "Check the plugin marketplaces" runs from it.
       - name: Check the factory pin is a release
+        id: pin
         if: env.FACTORY_REPO != github.repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,29 +87,27 @@ jobs:
             release=$(gh api "repos/$FACTORY_REPO/releases/tags/$tag" 2> /dev/null) || continue
             jq -e '(.draft | not) and (.prerelease | not) and .author.login == "github-actions[bot]"
               and any(.assets[]; .name == "evals-latest.json")' <<< "$release" > /dev/null || continue
-            sha=$(gh api "repos/$FACTORY_REPO/commits/$tag" 2> /dev/null | jq -r .sha) || continue
-            if [ "$FACTORY_REF" = "$tag" ] || [ "$FACTORY_REF" = "$sha" ]; then pinned="$tag"; break; fi
+            sha=$(gh api "repos/$FACTORY_REPO/commits/tags/$tag" 2> /dev/null | jq -r .sha) || continue
+            if [ "$FACTORY_REF" != "$tag" ] && [ "$FACTORY_REF" != "$sha" ]; then continue; fi
+            report=$(mktemp -d)
+            gh release download "$tag" --repo "$FACTORY_REPO" --pattern evals-latest.json --dir "$report" || continue
+            gh attestation verify "$report/evals-latest.json" --repo "$FACTORY_REPO" \
+              --signer-workflow "$FACTORY_REPO/.github/workflows/release.yml" --source-ref refs/heads/main \
+              --source-digest "$sha" --signer-digest "$sha" --deny-self-hosted-runners || continue
+            pinned="$tag"; break
           done
           if [ -z "$pinned" ]; then
-            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (no GitHub Release made by the release workflow with evals-latest.json). Pin a released version."; exit 1
+            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (it needs a GitHub Release whose evals-latest.json has build provenance from release.yml on main for that commit). Pin a released version."; exit 1
           fi
-          if [ -f .claude/settings.json ]; then
-            refs=$(jq -r --arg repo "$FACTORY_REPO" '.extraKnownMarketplaces // {} | .[] | .source
-              | select((.repo // "" | ascii_downcase) == ($repo | ascii_downcase)) | .ref // "(none)"' .claude/settings.json)
-            for ref in $refs; do
-              if [ "$ref" != "$FACTORY_REF" ]; then
-                echo "::error::.claude/settings.json pins the factory plugin to $ref, but FACTORY_REF is $FACTORY_REF. Pin both to the same release."; exit 1
-              fi
-            done
-          fi
-          echo "Factory pin $FACTORY_REF is release $pinned."
+          echo "factory-sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Factory pin $FACTORY_REF is release $pinned, commit $sha."
 
       - name: Get the factory
         if: env.IDLE != '1' && env.FACTORY_REPO != github.repository
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FACTORY_REPO }}
-          ref: ${{ env.FACTORY_REF }}
+          ref: ${{ steps.pin.outputs.factory-sha }}
           path: .factory-tool
           persist-credentials: false
 
@@ -126,6 +126,17 @@ jobs:
         if: env.IDLE != '1'
         working-directory: ${{ env.FACTORY_DIR }}
         run: npm ci && npm run build -w orchestrator
+
+      # Agents run the plugin in .claude/settings.json, so it must be the release verified above, however its
+      # marketplace is written (#147). The settings are only read as data. Refuses what it can't read.
+      - name: Check the plugin marketplaces
+        if: env.IDLE != '1' && env.FACTORY_REPO != github.repository
+        env:
+          FACTORY_DIR: ${{ github.workspace }}/.factory-tool
+          FACTORY_SHA: ${{ steps.pin.outputs.factory-sha }}
+        run: |
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/marketplace-pin.js" --repo "$FACTORY_REPO" --ref "$FACTORY_REF" \
+            --sha "$FACTORY_SHA" "$GITHUB_WORKSPACE"
 
       # The event payload is read from $GITHUB_EVENT_PATH, never inlined into a script.
       - name: Carry on

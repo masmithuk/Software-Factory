@@ -55,13 +55,6 @@ export function planRows(input, deps) {
     if (!root)
         return { rows: [], flags: ["No git repository found from the hook's working folder; usage not recorded."] };
     const workItem = activeWorkItem(root);
-    if (!workItem) {
-        return {
-            root,
-            rows: [],
-            flags: ["Could not tell which work item this run belongs to (no id in .factory/state/work-item.json, no number in the branch name); usage not recorded."],
-        };
-    }
     const subagent = input.hook_event_name === "SubagentStop";
     const name = agentName(input.agent_type);
     const base = {

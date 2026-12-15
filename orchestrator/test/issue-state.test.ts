@@ -29,7 +29,7 @@ const SECRET_TEXT = "synthetic-sensitive-text-do-not-publish";
 
 /** In-memory GitHub issue comments. */
 function fakeIssue(initial: IssueComment[] = []) {
-  const comments = [...initial];
+  const comments = initial.map((c) => ({ editors: [], ...c }));
   let next = 1000;
   const api: IssueCommentApi = {
     list: vi.fn((issue: number) => {
@@ -37,7 +37,7 @@ function fakeIssue(initial: IssueComment[] = []) {
       return Promise.resolve(comments.map((c) => ({ ...c })));
     }),
     create: vi.fn((_issue: number, body: string) => {
-      const c = { id: next++, body, user: BOT };
+      const c = { id: next++, body, user: BOT, editors: [] };
       comments.push(c);
       return Promise.resolve(c);
     }),
@@ -45,6 +45,7 @@ function fakeIssue(initial: IssueComment[] = []) {
       const c = comments.find((x) => x.id === id);
       if (!c) throw new Error("no such comment");
       c.body = body;
+      c.editors = [...c.editors!, BOT.login];
       return Promise.resolve(c);
     }),
   };
@@ -300,30 +301,128 @@ describe("local escalation pushes state to the issue", () => {
   });
 });
 
-describe("GitHub comment API", () => {
-  const ok = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { status: 200 }));
+describe("#157: a state comment counts only if every edit to it was the factory's", () => {
+  const body = (state: WorkItem["state"] = "ready") => renderStateComment(toPublicState({ ...newWorkItem(ID), state }));
+  const load = (c: Partial<IssueComment>, trustedAuthors?: string[]) =>
+    issueCommentStateStore({ api: fakeIssue([{ id: 7, body: body(), user: BOT, ...c }]).api, ...(trustedAuthors ? { trustedAuthors } : {}) }).load(ID);
 
-  it("pages through comments with the token", async () => {
-    const page1 = Array.from({ length: 100 }, (_, i) => ({ id: i, body: "x", user: BOT }));
-    const fetch = vi.fn((url: string) => ok(url.endsWith("&page=1") ? page1 : [{ id: 100, body: "y", user: BOT }]));
-    const api = githubIssueCommentApi({ owner: "synthetic-org", repo: "synthetic-repo", token: "t0k", fetch: fetch as typeof globalThis.fetch });
-    expect(await api.list(958)).toHaveLength(101);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch.mock.calls[0]![0]).toBe("https://api.github.com/repos/synthetic-org/synthetic-repo/issues/958/comments?per_page=100&page=1");
-    expect((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].headers).toMatchObject({ Authorization: "Bearer t0k" });
+  it("refuses the factory's comment once someone else has edited it, on load and on save", async () => {
+    await expect(load({ editors: ["synthetic-maintainer"] })).rejects.toThrow(/comment 7 .*edited by synthetic-maintainer/);
+    const { api } = fakeIssue([{ id: 7, body: body(), user: BOT, editors: ["synthetic-maintainer"] }]);
+    await expect(issueCommentStateStore({ api }).save(newWorkItem(ID))).rejects.toThrow(/edited by/);
+    expect(api.update).not.toHaveBeenCalled();
   });
 
-  it("creates on the issue and updates by comment id; HTTP errors throw", async () => {
-    const fetch = vi.fn((...args: [string, RequestInit?]) => (args.length ? ok({ id: 5, body: "b", user: BOT }) : ok({})));
-    const api = githubIssueCommentApi({ owner: "o", repo: "r", token: "t", apiUrl: "https://ghe.test/api/v3/", fetch: fetch as typeof globalThis.fetch });
+  it("variant: a later edit by the factory doesn't hide an earlier one by someone else", async () => {
+    await expect(load({ editors: ["synthetic-maintainer", BOT.login] })).rejects.toThrow(/edited by synthetic-maintainer/);
+  });
+
+  it("variant: an edit that removes the marker isn't read as 'no state yet'", async () => {
+    await expect(load({ body: "nothing here", editors: ["synthetic-maintainer"] })).rejects.toThrow(/edited by/);
+  });
+
+  it("variant: refuses when the edit history isn't known", async () => {
+    const { api } = fakeIssue();
+    api.list = () => Promise.resolve([{ id: 7, body: body(), user: BOT }]);
+    await expect(issueCommentStateStore({ api }).load(ID)).rejects.toThrow(/edit history/);
+  });
+
+  it("variant: refuses content whose state doesn't follow from its own history", async () => {
+    const item: WorkItem = {
+      ...newWorkItem(ID), state: "merged",
+      history: [{ at: "2026-12-14T12:00:00.000Z", event: "review_done", from: "review", to: "fixing" }],
+    };
+    const ok = renderStateComment(toPublicState({ ...item, state: "fixing" }));
+    await expect(load({ body: ok })).resolves.toMatchObject({ state: "fixing" });
+    await expect(load({ body: ok.replace('"state": "fixing"', '"state": "merged"') })).rejects.toThrow(/history/);
+  });
+
+  it("the factory's own edits, by any of its accounts, are fine; so is anyone's edit of their own comment", async () => {
+    await expect(load({ editors: [BOT.login, "Synthetic-Factory"] }, [BOT.login, "synthetic-factory"])).resolves.toMatchObject({ state: "ready" });
+    await expect(load({ user: { login: "synthetic-user" }, editors: ["synthetic-user"] })).resolves.toBeUndefined();
+  });
+
+  it("the comment says what really happens", () => {
+    expect(body()).not.toMatch(/ignored/);
+    expect(body()).toMatch(/edited by anyone else.*stops/);
+  });
+});
+
+describe("GitHub comment API", () => {
+  const reply = (data: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(data), { status }));
+  const node = (id: number, over: object = {}) => ({
+    id: `node-${id}`, fullDatabaseId: String(id), body: "x", author: { __typename: "Bot", login: "github-actions" },
+    lastEditedAt: null, includesCreatedEdit: false, editor: null, userContentEdits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }, ...over,
+  });
+  const page = (nodes: unknown[], endCursor: string | null = null) => ({
+    data: { repository: { issueOrPullRequest: { comments: { pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes } } } },
+  });
+  const make = (fetch: unknown, apiUrl?: string) =>
+    githubIssueCommentApi({ owner: "synthetic-org", repo: "synthetic-repo", token: "t0k", ...(apiUrl ? { apiUrl } : {}), fetch: fetch as typeof globalThis.fetch });
+  const sent = (f: { mock: { calls: unknown[][] } }, i: number) => JSON.parse((f.mock.calls[i]![1] as RequestInit).body as string) as { variables: Record<string, unknown> };
+
+  it("pages through comments with the token; a bot's login reads as it does in REST; big ids survive", async () => {
+    const fetch = vi.fn((_url: string, init: RequestInit) =>
+      reply((JSON.parse(init.body as string) as { variables: { after: string | null } }).variables.after ? page([node(3_500_000_001)]) : page([node(1)], "c1")));
+    const list = await make(fetch).list(958);
+    expect(list.map((c) => [c.id, c.user?.login, c.editors])).toEqual([[1, "github-actions[bot]", []], [3_500_000_001, "github-actions[bot]", []]]);
+    expect(fetch.mock.calls[0]![0]).toBe("https://api.github.com/graphql");
+    expect(sent(fetch, 0).variables).toEqual({ owner: "synthetic-org", repo: "synthetic-repo", number: 958, after: null });
+    expect(fetch.mock.calls[0]![1].headers).toMatchObject({ Authorization: "Bearer t0k" });
+  });
+
+  it("lists everyone who edited a comment, through every page of its history", async () => {
+    const by = (login: string | null, __typename = "User") => ({ diff: "x", editor: login && { __typename, login } });
+    const first = node(1, {
+      lastEditedAt: "2026-12-15T09:00:00Z", editor: { __typename: "Bot", login: "github-actions" },
+      userContentEdits: { pageInfo: { hasNextPage: true, endCursor: "e1" }, nodes: [by("github-actions", "Bot")] },
+    });
+    const rest = { data: { node: { userContentEdits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [by("synthetic-maintainer"), by(null)] } } } };
+    const fetch = vi.fn((_url: string, init: RequestInit) => reply((init.body as string).includes('"e1"') ? rest : page([first])));
+    expect((await make(fetch).list(958))[0]!.editors).toEqual(["github-actions[bot]", "synthetic-maintainer", "(unknown account)"]);
+  });
+
+  it("variant: an edit with no visible history is still an edit by its last editor", async () => {
+    const c = node(1, { lastEditedAt: "2026-12-15T09:00:00Z", editor: null, userContentEdits: null });
+    expect((await make(() => reply(page([c]))).list(958))[0]!.editors).toEqual(["(unknown account)"]);
+  });
+
+  it("knows a comment was never a record only if it can see every version of it", async () => {
+    const edited = (body: string, diffs: (string | null)[], over: object = {}) => node(1, {
+      body, lastEditedAt: "2026-12-15T09:00:00Z", includesCreatedEdit: true, editor: { __typename: "User", login: "synthetic-user" },
+      userContentEdits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: diffs.map((diff) => ({ diff, editor: { __typename: "User", login: "synthetic-user" } })) }, ...over,
+    });
+    const may = async (c: object) => (await make(() => reply(page([c]))).list(958))[0]!.mayBeRecord;
+    expect(await may(node(1))).toBe(false);
+    expect(await may(edited("b", ["b", "a"]))).toBe(false);
+    expect(await may(edited("b", ["b", "<!-- factory-usage v1 -->"]))).toBe(true);
+    expect(await may(edited("b", ["b", null]))).toBe(true); // a version was deleted from the history
+    expect(await may(edited("b", ["b"], { includesCreatedEdit: false }))).toBe(true);
+    expect(await may(edited("b", [], { userContentEdits: null }))).toBe(true);
+  });
+
+  it("reads comments by id, with their history, and fails if one is missing", async () => {
+    const api = make(() => reply({ data: { nodes: [node(1), node(2)] } }));
+    expect((await api.byId(["node-1", "node-2"])).map((c) => [c.id, c.editors])).toEqual([[1, []], [2, []]]);
+    expect(await api.byId([])).toEqual([]);
+    await expect(make(() => reply({ data: { nodes: [node(1), null] } })).byId(["node-1", "node-2"])).rejects.toThrow(/could not be read/);
+  });
+
+  it("creates on the issue and updates by comment id; HTTP and GraphQL errors throw", async () => {
+    const fetch = vi.fn((...args: [string, RequestInit?]) => (args.length ? reply({ id: 5, body: "b", user: BOT }) : reply({})));
+    const api = make(fetch, "https://ghe.test/api/v3/");
     await api.create(958, "b");
     await api.update(5, "c");
     expect(fetch.mock.calls.map((c) => [c[0], c[1]?.method])).toEqual([
-      ["https://ghe.test/api/v3/repos/o/r/issues/958/comments", "POST"],
-      ["https://ghe.test/api/v3/repos/o/r/issues/comments/5", "PATCH"],
+      ["https://ghe.test/api/v3/repos/synthetic-org/synthetic-repo/issues/958/comments", "POST"],
+      ["https://ghe.test/api/v3/repos/synthetic-org/synthetic-repo/issues/comments/5", "PATCH"],
     ]);
-    const failing = githubIssueCommentApi({ owner: "o", repo: "r", token: "t", fetch: (() => Promise.resolve(new Response("", { status: 403 }))) as typeof globalThis.fetch });
-    await expect(failing.list(958)).rejects.toThrow(/HTTP 403/);
+    const ghe = vi.fn(() => reply(page([])));
+    await make(ghe, "https://ghe.test/api/v3").list(958);
+    expect(ghe.mock.calls[0]).toContain("https://ghe.test/api/graphql");
+    await expect(make(() => reply("", 403)).list(958)).rejects.toThrow(/HTTP 403/);
+    await expect(make(() => reply({ data: null, errors: [{ message: "synthetic" }] })).list(958)).rejects.toThrow(/GitHub/);
+    await expect(make(() => reply({ data: { repository: { issueOrPullRequest: null } } })).list(958)).rejects.toThrow(/GitHub/);
   });
 });
 

@@ -31,7 +31,7 @@ Hooks are only the first line. They match text, so a determined command could ge
 - Write `.factory/data-clearance.yml`, the guard log, or a `.synthetic` marker.
 - Run `git fetch` or `git pull`. Do that yourself before you start a session.
 - Use MCP tools, PowerShell, workflows or scheduled prompts. The guards can't check them ([ADR 0016](../decisions/0016-guards-deny-by-default.md)).
-- Change the usage log or the cost cap. The cap only counts once it's merged.
+- Change the usage log, the cost cap or the ticket it counts towards. The cap only counts once it's merged.
 - Force-push, hard reset, delete remote branches or skip git hooks.
 
 ## To clear data that only looks real
@@ -53,4 +53,4 @@ Most test data doesn't need this: put it in a folder with a `.synthetic` marker.
 
 Stop the session. Don't paste the data anywhere, including into a ticket. Tell the data's owner and follow your organisation's incident process. Deleting the file isn't enough: it's still in git history.
 
-Why it works this way: [ADR 0004](../decisions/0004-no-live-data.md) (live data), [ADR 0009](../decisions/0009-human-accountability.md) (accountability), [ADR 0010](../decisions/0010-humans-merge-in-v1.md) (humans merge), [ADR 0014](../decisions/0014-sandbox-and-ci-enforce-never-paths.md) (sandbox and CI), [ADR 0015](../decisions/0015-ci-trust-boundary.md) (the PR is never its own judge).
+Why it works this way: [ADR 0004](../decisions/0004-no-live-data.md) (live data), [ADR 0009](../decisions/0009-human-accountability.md) (accountability), [ADR 0010](../decisions/0010-humans-merge-in-v1.md) (humans merge), [ADR 0014](../decisions/0014-sandbox-and-ci-enforce-never-paths.md) (sandbox and CI), [ADR 0015](../decisions/0015-ci-trust-boundary.md) (the PR is never its own judge), [ADR 0018](../decisions/0018-trust-by-content-not-name.md) (trust is checked by content, never by name).

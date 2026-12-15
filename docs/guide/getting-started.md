@@ -68,15 +68,16 @@ cp -n "$FACTORY/templates/.github/pull_request_template.md" .github/pull_request
 cp -n "$FACTORY/templates/.github/workflows/factory.yml" .github/workflows/factory.yml
 cp -n "$FACTORY/templates/.github/workflows/factory-resolve.yml" .github/workflows/factory-resolve.yml
 cp -n "$FACTORY/templates/.github/workflows/factory-resume.yml" .github/workflows/factory-resume.yml
+cp -n "$FACTORY/templates/.github/workflows/factory-link.yml" .github/workflows/factory-link.yml
 ```
 
 If you already had a `CLAUDE.md` or `.claude/settings.json`, copy the template's contents into yours by hand. Keep the whole `sandbox` block.
 
-**Set the version.** It must be the same in all four files, or CI fails. This sets it and prints the four lines:
+**Set the version.** It must be the same in all five files, or CI fails. This sets it and prints the five lines:
 
 ```sh
 sed -i.bak "s/\"ref\": \"v[0-9.]*\"/\"ref\": \"$FACTORY_VERSION\"/" .claude/settings.json
-sed -i.bak "s/^  FACTORY_REF: v[0-9.]*/  FACTORY_REF: $FACTORY_VERSION/" .github/workflows/factory.yml .github/workflows/factory-resolve.yml .github/workflows/factory-resume.yml
+sed -i.bak "s/^  FACTORY_REF: v[0-9.]*/  FACTORY_REF: $FACTORY_VERSION/" .github/workflows/factory.yml .github/workflows/factory-resolve.yml .github/workflows/factory-resume.yml .github/workflows/factory-link.yml
 rm -f .claude/settings.json.bak .github/workflows/*.bak
 grep -n "\"ref\"\|^  FACTORY_REF" .claude/settings.json .github/workflows/factory*.yml
 ```

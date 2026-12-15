@@ -136,7 +136,7 @@ describe("public state", () => {
     const store = issueCommentStateStore({
       api: {
         list: () => Promise.resolve(comments),
-        create: (_, body) => { const c = { id: 1, body, user: { login: "github-actions[bot]" } }; comments.push(c); return Promise.resolve(c); },
+        create: (_, body) => { const c = { id: 1, body, user: { login: "github-actions[bot]" }, editors: [] }; comments.push(c); return Promise.resolve(c); },
         update: (_, body) => { comments[0]!.body = body; return Promise.resolve(comments[0]!); },
       },
     });

@@ -34,7 +34,7 @@ import { resolve } from "node:path";
 import { budgetPeriod } from "../budget.js";
 import { CONFIG_PATH, DEFAULT_CONFIG, loadConfig, loadConfigFile, parseConfig, type FactoryConfig } from "../config.js";
 import { githubIssuesApi } from "../github-issues.js";
-import { issueStoreOptions, refuseFileStoreInCi, trustedCommentFilter, DEFAULT_TRUSTED_AUTHORS } from "../issue-state.js";
+import { issueStoreOptions, refuseFileStoreInCi, DEFAULT_TRUSTED_AUTHORS } from "../issue-state.js";
 import type { PauseLimit } from "../pause.js";
 import {
   USAGE_CHECK_HELP, USAGE_RECORD_HELP, USAGE_RECORD_REPLY_HELP, parseCheckArgs, parseRecordArgs, parseRecordReplyArgs, type UsageStoreArgs,
@@ -66,7 +66,7 @@ function issueStore(args: UsageStoreArgs): UsageStore {
 function monthUsage(args: UsageStoreArgs, now: Date) {
   const [owner = "", repo = ""] = (args.repo ?? "").split("/");
   const api = githubIssuesApi({ owner, repo, token: process.env.GITHUB_TOKEN ?? "", ...(process.env.GITHUB_API_URL ? { apiUrl: process.env.GITHUB_API_URL } : {}) });
-  return repoUsage(api, trustedCommentFilter([...DEFAULT_TRUSTED_AUTHORS, ...(args.factoryLogins ?? [])]), budgetPeriod(now).start);
+  return repoUsage(api, [...DEFAULT_TRUSTED_AUTHORS, ...(args.factoryLogins ?? [])], budgetPeriod(now).start);
 }
 
 function readReply(file: string): string | undefined {

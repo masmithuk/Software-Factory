@@ -6,13 +6,15 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFile
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handle, type HookInput } from "../src/guard.js";
-import { clearedGlobs } from "../src/exclusions.js";
+import { clearedGlobs, gitShow } from "../src/exclusions.js";
 
 const samples = JSON.parse(
   readFileSync(new URL("./fixtures/synthetic/samples.json", import.meta.url), "utf8"),
 ) as { positive: Record<string, string> };
+const compiled = fileURLToPath(new URL("../dist/bin/data-guard.js", import.meta.url));
 const LIVE = `${samples.positive["ni-number"]}\n`;
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -134,5 +136,58 @@ describe("the clearance read from origin's default branch is checked against its
     chmodSync(file, 0o644);
     writeFileSync(file, deflateSync(Buffer.from(`blob ${text.length}\0${text}`)));
     expect(reads("live.txt")).toBe(true);
+  });
+});
+
+// #140: the base is one commit. A clearance is read from that commit or not at all; what another ref
+// says, or an older copy under another name, never fills the gap.
+describe("#140 clearance and markers come from one exact commit", () => {
+  beforeEach(() => {
+    repoWithOrigin();
+    // `main` is an old default branch that cleared a folder. The default branch is now `trunk`, which doesn't.
+    put(".factory/data-clearance.yml", 'cleared:\n  - path: "cleared/**"\n');
+    git("add", ".factory/data-clearance.yml");
+    git("commit", "-q", "-m", "clear");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("rm", "-q", "-r", ".factory", "fixtures/synthetic/.synthetic");
+    git("commit", "-q", "-m", "revoke");
+    git("update-ref", "refs/remotes/origin/trunk", "HEAD");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  });
+  const reads = (rel: string) => denied(handle(pre("Read", { file_path: put(rel, LIVE) }), { root }));
+  /** Replaces a stored object's content, keeping its id. */
+  const swap = (id: string, type: string, text: string) => {
+    const file = join(root, ".git/objects", id.slice(0, 2), id.slice(2));
+    chmodSync(file, 0o644);
+    writeFileSync(file, deflateSync(Buffer.from(`${type} ${text.length}\0${text}`)));
+  };
+
+  it("a clearance the default branch no longer has doesn't count, even if another ref still has it", () => {
+    expect(clearedGlobs(root)).toEqual([]);
+    expect(reads("cleared/a.txt")).toBe(true);
+  });
+
+  it("variant: nor does a marker", () => {
+    put("fixtures/synthetic/.synthetic", "");
+    expect(reads("fixtures/synthetic/a.txt")).toBe(true);
+  });
+
+  it("variant: when the default branch's commit can't be verified, nothing is cleared from elsewhere", () => {
+    swap(git("rev-parse", "refs/remotes/origin/trunk"), "commit", "tree 0\n");
+    put("fixtures/synthetic/.synthetic", "");
+    expect(gitShow(root, ".factory/data-clearance.yml")).toBeNull();
+    expect(reads("cleared/a.txt")).toBe(true);
+    expect(reads("fixtures/synthetic/a.txt")).toBe(true);
+  });
+
+  it("variant: nor when only the folder that would hold the marker can't be verified", () => {
+    git("update-ref", "refs/remotes/origin/trunk", "refs/remotes/origin/main"); // marker and clearance are back
+    put("fixtures/synthetic/.synthetic", "");
+    expect(reads("fixtures/synthetic/a.txt")).toBe(false);
+    swap(git("rev-parse", "refs/remotes/origin/trunk:fixtures"), "tree", "");
+    // A fresh process: an object already checked in this one is reused by id.
+    expect(execFileSync("node", [compiled], {
+      input: JSON.stringify(pre("Read", { file_path: join(root, "fixtures/synthetic/a.txt") })), encoding: "utf8", env: { ...env, CLAUDE_PROJECT_DIR: root },
+    })).toContain('"deny"');
   });
 });

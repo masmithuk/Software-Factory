@@ -1,7 +1,7 @@
 // Deterministic risk tiering (design §6, ADR 0005).
 // Path rules set a base tier; any bump signals raise it by one tier (capped at high).
 // An LLM may suggest raising the tier. It can never lower it.
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { FactoryConfig } from "./config.js";
 import type { RiskReason, RiskResult, RiskTier, WorkItemId } from "./contracts.js";
@@ -228,4 +228,37 @@ export async function writeWorkItemTier(repoRoot: string, tier: RiskTier, id?: W
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, `${JSON.stringify(id === undefined ? { tier } : { id, tier })}\n`, "utf8");
   return file;
+}
+
+async function readWorkItemFile(repoRoot: string): Promise<Record<string, unknown>> {
+  let text: string;
+  try {
+    text = await readFile(join(repoRoot, WORK_ITEM_FILE), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw e;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = undefined;
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error(`${WORK_ITEM_FILE} can't be read; a person needs to look at it`);
+  return data as Record<string, unknown>;
+}
+
+/** The ticket this clone's work counts towards, or undefined (#160, ADR 0018). */
+export async function readActiveWorkItem(repoRoot: string): Promise<WorkItemId | undefined> {
+  return (await readWorkItemFile(repoRoot)).id as WorkItemId | undefined;
+}
+
+/** Sets, or with undefined clears, the ticket this clone's work counts towards. Another ticket's tier is dropped. */
+export async function setActiveWorkItem(repoRoot: string, id: WorkItemId | undefined): Promise<void> {
+  if (id !== undefined && !/^#[1-9][0-9]*$/.test(id)) throw new Error(`invalid work item id: ${String(id)}`);
+  const now = await readWorkItemFile(repoRoot);
+  if (id !== undefined && now.id === id) return;
+  const file = join(repoRoot, WORK_ITEM_FILE);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, `${JSON.stringify(id === undefined ? {} : { id })}\n`, "utf8");
 }

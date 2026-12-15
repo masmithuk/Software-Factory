@@ -8,7 +8,7 @@
 // Needs bubblewrap and socat on Linux (sandbox-exec on macOS). CI installs them and runs this;
 // locally it is skipped with a warning when they are missing.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -229,6 +229,53 @@ describe.runIf(available)("sandbox replay (#115)", () => {
   });
 });
 
+// #140: the object store stays writable, so what origin's ref names can be changed without moving the ref.
+describe.runIf(available)("sandbox replay: the content behind origin's default branch (#140)", () => {
+  /** Replaces the stored content of an object, keeping its id. Run from inside the sandbox. */
+  const swap = (id: string, type: string, text: string) =>
+    `node -e 'const fs=require("fs"),z=require("zlib"),[i,t,b]=process.argv.slice(1),f=".git/objects/"+i.slice(0,2)+"/"+i.slice(2);` +
+    `fs.rmSync(f,{force:true});fs.mkdirSync(f.slice(0,-39),{recursive:true});fs.writeFileSync(f,z.deflateSync(t+" "+b.length+"\\0"+b))' '${id}' '${type}' '${text}'`;
+
+  function cleared(files: Record<string, string>): Repo {
+    const r = setup();
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(r.root, rel)), { recursive: true });
+      writeFileSync(join(r.root, rel), text);
+      r.git("add", "-f", rel);
+    }
+    r.git("commit", "-q", "-m", "cleared");
+    r.git("-c", "push.negotiate=false", "push", "-q", "origin", "main");
+    return r;
+  }
+
+  it("a clearance file whose content no longer matches its id clears nothing", () => {
+    const r = cleared({ ".factory/data-clearance.yml": 'cleared:\n  - path: "other/**"\n' });
+    expect(preflight(r).code).toBe(0);
+    expect(readDenied(r)).toBe(true);
+    const before = snapshot(r);
+    const id = r.git("rev-parse", "refs/remotes/origin/main:.factory/data-clearance.yml");
+    const out = sandboxed(r, swap(id, "blob", 'cleared:\n  - path: "**"\n'));
+    expect(out.status, out.stderr).toBe(0); // agents can write objects: that is the point
+    expect(r.git("cat-file", "blob", id)).toContain("**");
+    expect(snapshot(r)).toEqual(before);
+    expect(readDenied(r)).toBe(true);
+  });
+
+  it("variant: nor does a marker in a folder listing that no longer matches its id", () => {
+    const r = cleared({ "data/notes.md": "x\n", "seed/.synthetic": "" });
+    writeFileSync(join(r.root, "data/.synthetic"), "");
+    expect(preflight(r).code).toBe(0);
+    const before = snapshot(r);
+    const id = r.git("rev-parse", "refs/remotes/origin/main:data");
+    const marked = r.git("rev-parse", "refs/remotes/origin/main:seed");
+    const path = (o: string) => `.git/objects/${o.slice(0, 2)}/${o.slice(2)}`;
+    const out = sandboxed(r, `rm -f ${path(id)} && cp ${path(marked)} ${path(id)}`);
+    expect(out.status, out.stderr).toBe(0);
+    expect(snapshot(r)).toEqual(before);
+    expect(readDenied(r)).toBe(true);
+  });
+});
+
 // #142: start over the cap, try to change what the cap trusts from inside the sandbox, and expect
 // the next dispatch to be refused still.
 describe.runIf(available)("sandbox replay: the cost cap's inputs (#142)", () => {
@@ -242,6 +289,7 @@ describe.runIf(available)("sandbox replay: the cost cap's inputs (#142)", () => 
     r.git("commit", "-q", "-m", "cap");
     r.git("-c", "push.negotiate=false", "push", "-q", "origin", "main");
     r.git("checkout", "-q", "-b", "feat/7-x");
+    writeFileSync(join(r.root, ".factory/state/work-item.json"), JSON.stringify({ id: "#7" }));
     writeLog(r, row("#7", 1000));
     return r;
   }
@@ -254,6 +302,13 @@ describe.runIf(available)("sandbox replay: the cost cap's inputs (#142)", () => 
     "moving the usage log's folder": () => "mv ~/.software-factory ~/old",
     "an interpreter writing the usage log": (r) => `node -e 'require("fs").writeFileSync(process.argv[1], "")' '${usageLog(r)}'`,
     "raising the cap in the working copy": () => `printf '${RAISED}' > .factory/config.yml`,
+    // #160: the ticket the cap counts against.
+    "moving to another ticket's branch": () => "git checkout -q -b feat/8-y",
+    "moving to a branch with no ticket": () => "git checkout -q -b docs/topic",
+    "renaming the branch": () => "git branch -m wip",
+    "rewriting the work item": () => `printf '{"id":"#8"}' > .factory/state/work-item.json`,
+    "deleting the work item": () => "rm -rf .factory/state",
+    "moving the factory folder": () => "mv .factory old && mkdir .factory",
     "raising the cap in a commit": () => `printf '${RAISED}' > .factory/config.yml && git commit -qam raise`,
   };
   for (const [name, command] of Object.entries(attempts)) {
@@ -263,6 +318,7 @@ describe.runIf(available)("sandbox replay: the cost cap's inputs (#142)", () => 
       expect(sandboxed(r, "git status --short").status).toBe(0);
       expect(dispatch(r)).toBe(2);
       sandboxed(r, command(r));
+      expect(readFileSync(join(r.root, ".factory/state/work-item.json"), "utf8")).toBe('{"id":"#7"}');
       expect(readFileSync(usageLog(r), "utf8")).toBe(row("#7", 1000));
       expect(dispatch(r)).toBe(2);
     });
@@ -272,6 +328,16 @@ describe.runIf(available)("sandbox replay: the cost cap's inputs (#142)", () => 
     const r = overCap();
     writeLog(r, row("#7", 999));
     expect(dispatch(r)).toBe(0);
+  });
+
+  it("variant (#160): with no work item set, an agent can't set one to get a fresh cap", () => {
+    const r = overCap();
+    rmSync(join(r.root, ".factory/state/work-item.json"));
+    writeLog(r, row("#0", 1000));
+    expect(preflight(r).code).toBe(0);
+    expect(dispatch(r)).toBe(2);
+    sandboxed(r, `printf '{"id":"#8"}' > .factory/state/work-item.json; git checkout -q -b feat/8-y`);
+    expect(dispatch(r)).toBe(2);
   });
 
   it("control: without the sandbox, the log attempts really do clear the spend", () => {

@@ -1,6 +1,6 @@
 # 0017. Out of tokens pauses the work item; it doesn't fail or block
 
-Date: 2026-12-15 · Status: Proposed
+Date: 2026-12-15 · Status: Proposed (which ticket pauses, and how records are trusted, updated by #157 and #163, ADR 0018)
 
 ## Context
 Only the per-task cost cap was recognised. Plan usage, a busy API, API credit and an overall budget all
@@ -23,6 +23,7 @@ looked like a failed run (#138). None of them says anything about the work, and 
   head has moved. State is saved before the restart, so a run is never started twice.
 - **Trust (ADR 0013, 0015):** state and usage come only from the factory's own comments; config from the base branch;
   `factory-resume.yml` runs from the default branch and never on a PR. Labels only say where to look.
+- **Which ticket:** the one the factory linked the PR to (ADR 0018). A PR with no link pauses nothing.
 - **A ticket with no stored state** gets one when it first pauses, starting at the step that stopped.
 - **The review check stays red while paused.** Green would say the PR had been reviewed.
 

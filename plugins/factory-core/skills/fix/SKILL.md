@@ -9,7 +9,7 @@ A known fix saves tokens. It never skips anything: the item still goes back thro
 
 ## Steps
 
-0. **Check the cost cap.** Run `node orchestrator/dist/src/bin/usage.js check --task <id> .` (build it first with `npm run build -w orchestrator` if `dist/` is missing), where `<id>` is the work item (`id` in `.factory/state/work-item.json`). If it exits non-zero, the item is at or over `caps.max_tokens_per_task`, or the usage log can't be read: send its event to the orchestrator and stop. Don't run the rest of this skill (#116, design §11). The `cost-cap` hook also blocks any subagent dispatch over the cap; if it blocks you, do the same.
+0. **Check the cost cap.** Run `node orchestrator/dist/src/bin/usage.js check --task <id> .` (build it first with `npm run build -w orchestrator` if `dist/` is missing), where `<id>` is the work item (`id` in `.factory/state/work-item.json`, or `#0` if there is none; never the number in the branch name). If it exits non-zero, the item is at or over `caps.max_tokens_per_task`, or the usage log can't be read: send its event to the orchestrator and stop. Don't run the rest of this skill (#116, design §11). The `cost-cap` hook also blocks any subagent dispatch over the cap; if it blocks you, do the same.
 1. **Get the round.** Read `fix_rounds` from `.factory/state/work-item.json` (written by the orchestrator). That is `round`. Never change it yourself.
 2. **Get the findings.** Take the `blocking` findings from the last `review_done` event (add `major` ones only if the ticket says to). If the round was started by failed checks instead, turn each check issue into a finding first.
 3. **Load the store.** These come from the repo, never from chat or the model:

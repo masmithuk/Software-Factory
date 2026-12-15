@@ -1,10 +1,8 @@
 // Label-triggered CI review (#20): the deterministic halves around one reviewer run.
-//   review work-item --pr-number <n> [--pr-body-file <f>]
-//     Prints the work item id (`#n`) for a PR: its first `Closes #n`, else the PR number.
-//   review prompt --base <ref> (--work-item '#n' | --pr-number <n> [--pr-body-file <f>]) --out <dir> [--config <f>] [repoRoot]
+//   review prompt --base <ref> --work-item '#n' --out <dir> [--config <f>] [repoRoot]
 //     Computes the risk tier from `git diff <base>...HEAD` and the repo's .factory/config.yml, then writes
 //     <dir>/prompt.md (author-blind reviewer prompt), <dir>/system.md (reviewer agent instructions) and
-//     <dir>/brief.json. Prints the risk result JSON.
+//     <dir>/brief.json. Prints the risk result JSON. For a PR, the work item comes from `pr-link show` (#163).
 //   review parse --brief <dir>/brief.json --reply <reply.json> [--markdown <out.md>]
 //     Checks the reviewer's reply (Claude Code `--output-format json`, or raw JSON) against the contract and
 //     the brief, writes the PR comment markdown, prints the reviewer-findings JSON.
@@ -30,7 +28,6 @@ import {
   prepareCiReview,
   recordCiReview,
   summariseReview,
-  workItemFromPr,
 } from "../ci-review.js";
 import { loadConfig, loadConfigFile, type FactoryConfig } from "../config.js";
 import type { RiskResult, RiskTier, WorkItemId } from "../contracts.js";
@@ -39,8 +36,7 @@ import { STATE_DIR } from "../store.js";
 import type { ReviewBrief } from "../review.js";
 
 const HELP = [
-  "usage: review work-item --pr-number <n> [--pr-body-file <f>]",
-  "       review prompt --base <ref> (--work-item '#n' | --pr-number <n> [--pr-body-file <f>]) --out <dir> [--config <f>] [repoRoot]",
+  "usage: review prompt --base <ref> --work-item '#n' --out <dir> [--config <f>] [repoRoot]",
   "       review parse --brief <brief.json> --reply <reply.json> [--markdown <out.md>]",
   "       review record --brief <brief.json> --findings <findings.json> [--store file|issue] [--state-dir <dir>] [--repo <owner/name>] [--factory-logins a,b] [--config <f>] [repoRoot]",
 ].join("\n");
@@ -67,22 +63,15 @@ function gitShow(root: string, spec: string): string | undefined {
   }
 }
 
-function resolveWorkItem(values: Record<string, string | undefined>): WorkItemId {
-  if (values["work-item"]) {
-    if (!/^#[0-9]+$/.test(values["work-item"])) throw new UsageError("--work-item must look like #20");
-    return values["work-item"] as WorkItemId;
-  }
-  if (values["pr-number"] && /^[0-9]+$/.test(values["pr-number"])) {
-    const body = values["pr-body-file"] ? readFileSync(resolve(values["pr-body-file"]), "utf8") : "";
-    return workItemFromPr(body, Number(values["pr-number"]));
-  }
-  throw new UsageError("needs --work-item or a numeric --pr-number");
+function workItemArg(values: Record<string, string | undefined>): WorkItemId {
+  if (!/^#[0-9]+$/.test(values["work-item"] ?? "")) throw new UsageError("--work-item must look like #20");
+  return values["work-item"] as WorkItemId;
 }
 
 async function prompt(values: Record<string, string | undefined>, root: string): Promise<number> {
   const { base, out } = values;
   if (!base || !out) throw new UsageError("prompt needs --base and --out");
-  const workItem = resolveWorkItem(values);
+  const workItem = workItemArg(values);
 
   const range = `${base}...HEAD`;
   const diff = git(root, ["diff", "--no-color", range]);
@@ -159,8 +148,6 @@ try {
       base: { type: "string" },
       out: { type: "string" },
       "work-item": { type: "string" },
-      "pr-number": { type: "string" },
-      "pr-body-file": { type: "string" },
       brief: { type: "string" },
       reply: { type: "string" },
       markdown: { type: "string" },
@@ -174,8 +161,7 @@ try {
   });
   const [command, repoRoot] = positionals;
   const root = resolve(repoRoot ?? process.cwd());
-  if (command === "work-item") process.stdout.write(`${resolveWorkItem(values)}\n`);
-  else if (command === "prompt") process.exitCode = await prompt(values, root);
+  if (command === "prompt") process.exitCode = await prompt(values, root);
   else if (command === "parse") process.exitCode = parse(values);
   else if (command === "record") process.exitCode = await record(values, root);
   else throw new UsageError(command ? `unknown command: ${command}` : "missing command");

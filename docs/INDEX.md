@@ -4,6 +4,11 @@ Read this, then open only what your ticket names.
 
 | Doc | Covers | Read when |
 |---|---|---|
+| [guide/getting-started.md](guide/getting-started.md) | Setting the factory up in a repo, step by step | Installing it, or changing the templates, workflows or plugin install |
+| [guide/using-the-factory.md](guide/using-the-factory.md) | Everyday flow: ticket, build, PR, review, merge, blocked issues, digest | Changing what a user does or sees |
+| [guide/configuration.md](guide/configuration.md) | Every `.factory/config.yml` setting, its default and what reads it | Adding or changing a setting (a test checks this page) |
+| [guide/operations.md](guide/operations.md) | Costs and caps, usage log, guard trips, common errors, releasing | Changing caps, error messages or the release workflow |
+| [guide/safety.md](guide/safety.md) | The non-negotiable rules on one page, and why | Changing a guard or a safety rule |
 | [design.md §1–2](design.md#1-purpose) | Principles, v1/v2 scope | Unsure whether something is in scope |
 | [design.md §3](design.md#3-editions) | Lite vs Enterprise | Work differs by edition |
 | [design.md §4](design.md#4-architecture) | Layers, orchestrator, state machine | Orchestrator or agent wiring |

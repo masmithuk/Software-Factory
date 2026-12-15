@@ -13,6 +13,7 @@
 //     Applies the review to the stored work item (#98): `review_done` through the gate, saved back to the
 //     store (`--store issue`: the state comment on the work item's issue, ADR 0013). Prints a
 //     RecordReviewResult JSON. Skipped if the item has no stored state or isn't waiting for review.
+//     In GitHub Actions only `--store issue` is accepted: the file store would read the PR under test (#133).
 // --config: read settings from this file instead of <repoRoot>/.factory/config.yml. CI passes the base
 // branch's copy, so the PR under review can't set its own tier rules or escalation (#114, ADR 0015).
 // Exit 0: no blocking findings (record: recorded or skipped). Exit 1: blocking findings (record: the gate
@@ -33,7 +34,7 @@ import {
 } from "../ci-review.js";
 import { loadConfig, loadConfigFile, type FactoryConfig } from "../config.js";
 import type { RiskResult, RiskTier, WorkItemId } from "../contracts.js";
-import { selectStateStore } from "../issue-state.js";
+import { refuseFileStoreInCi, selectStateStore } from "../issue-state.js";
 import { STATE_DIR } from "../store.js";
 import type { ReviewBrief } from "../review.js";
 
@@ -133,6 +134,7 @@ async function record(values: Record<string, string | undefined>, root: string):
   const findings: unknown = JSON.parse(readFileSync(resolve(values.findings), "utf8"));
   let store;
   try {
+    refuseFileStoreInCi(values.store);
     store = selectStateStore({
       ...(values.store ? { kind: values.store } : {}),
       stateDir: resolve(root, values["state-dir"] ?? STATE_DIR),

@@ -56,6 +56,8 @@ export interface RunOptions {
   skipJobs?: string[];
   /** Jobs to run first, in this order, when `needs` allows (models a race between parallel jobs). */
   order?: string[];
+  /** Values of `secrets.<NAME>`; `GITHUB_TOKEN` is also `github.token`. Unset secrets are empty. */
+  secrets?: Record<string, string>;
 }
 
 export interface StepRun { job: string; step: string; code: number; out: string }
@@ -71,7 +73,7 @@ function needsOf(job: Job): string[] {
 /** Evaluates `${{ … }}` for the expressions the Factory workflow uses. */
 function expr(
   text: string,
-  ctx: { env: Record<string, string>; steps: Record<string, Record<string, string>>; needs: Record<string, JobRun>; temp: string },
+  ctx: { env: Record<string, string>; steps: Record<string, Record<string, string>>; needs: Record<string, JobRun>; temp: string; secrets?: Record<string, string> },
 ): string {
   return text.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_, e: string) => {
     let m: RegExpMatchArray | null;
@@ -83,8 +85,8 @@ function expr(
     if (e === "github.event.pull_request.base.sha") return PR.base;
     if (e === "github.event.pull_request.base.ref") return "main";
     if (e === "github.repository") return "example-org/example-app";
-    if (e === "github.token") return "";
-    if ((m = e.match(/^secrets\.\w+$/))) return "";
+    if (e === "github.token") return ctx.secrets?.GITHUB_TOKEN ?? "";
+    if ((m = e.match(/^secrets\.(\w+)$/))) return ctx.secrets?.[m[1]!] ?? "";
     if ((m = e.match(/^steps\.([\w-]+)\.outputs\.([\w-]+)$/))) return ctx.steps[m[1]!]?.[m[2]!] ?? "";
     if ((m = e.match(/^needs\.([\w-]+)\.outputs\.([\w-]+)$/))) return ctx.needs[m[1]!]?.outputs[m[2]!] ?? "";
     if ((m = e.match(/^needs\.([\w-]+)\.result$/))) return ctx.needs[m[1]!]?.result ?? "";
@@ -92,6 +94,27 @@ function expr(
     if (/\|\|/.test(e)) return "";
     throw new Error(`emulator: unsupported expression \${{ ${e} }}`);
   });
+}
+
+/**
+ * Evaluates a step's `if:`. Understands `always()`, `env.X`, `steps.<id>.outputs.<name>` and `github.repository`
+ * compared with each other or a 'literal', joined by `&&` / `||`. Without a status function, a step is
+ * skipped once the job has failed, as on the real runner.
+ */
+function stepRuns(cond: string | undefined, failed: boolean, ctx: Parameters<typeof expr>[1]): boolean {
+  if (!cond) return !failed;
+  if (failed && !/always\(\)/.test(cond)) return false;
+  const value = (term: string): string => {
+    const literal = term.match(/^'([^']*)'$/);
+    return literal ? literal[1]! : expr(`\${{ ${term} }}`, ctx);
+  };
+  const test = (term: string): boolean => {
+    if (term === "always()") return true;
+    const cmp = term.match(/^(\S+) (==|!=) (\S+)$/);
+    if (!cmp) throw new Error(`emulator: unsupported condition ${term}`);
+    return (value(cmp[1]!) === value(cmp[3]!)) === (cmp[2] === "==");
+  };
+  return cond.split("||").some((any) => any.split("&&").every((t) => test(t.trim())));
 }
 
 /** Reads KEY=VALUE and KEY<<DELIM lines, as the runner does for GITHUB_ENV and GITHUB_OUTPUT. */
@@ -197,6 +220,7 @@ function runJob(
     GITHUB_PATH: pathFile,
     GITHUB_STEP_SUMMARY: summary,
     GITHUB_REPOSITORY: "example-org/example-app",
+    GITHUB_ACTIONS: "true", // always set by the real runner
     // Lets a test model a PR that reaches the run's artifact storage directly (with the runner's token).
     EMULATOR_ARTIFACTS: artifacts,
   };
@@ -205,11 +229,8 @@ function runJob(
 
   for (const step of job.steps) {
     const label = step.name ?? step.uses ?? "(step)";
-    const ctx = { env, steps: stepOutputs, needs, temp };
-    if (failed && !/always\(\)/.test(step.if ?? "")) continue;
-    // `env.X != github.repository` / `==`: the only data-dependent step condition the workflow uses.
-    const cond = (step.if ?? "").match(/^env\.(\w+) (!=|==) github\.repository$/);
-    if (cond && (env[cond[1]!] === "example-org/example-app") !== (cond[2] === "==")) continue;
+    const ctx = { env, steps: stepOutputs, needs, temp, ...(opts.secrets ? { secrets: opts.secrets } : {}) };
+    if (!stepRuns(step.if, failed, ctx)) continue;
     let code = 0;
     let out = "";
     try {

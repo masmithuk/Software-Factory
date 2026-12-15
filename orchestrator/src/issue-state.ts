@@ -275,7 +275,7 @@ export function isPublicState(v: unknown): v is PublicState {
 // ---- the comment ----
 
 /** JSON safe to put inside a Markdown code fence: no `<`, `>`, `&` or backticks survive unescaped. */
-function fencedJson(v: unknown): string {
+export function fencedJson(v: unknown): string {
   return JSON.stringify(v, null, 2).replace(/[<>&`]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
@@ -339,11 +339,16 @@ function sameEntries(a: readonly unknown[], b: readonly unknown[]): boolean {
   return a.every((x, i) => JSON.stringify(x) === JSON.stringify(b[i]));
 }
 
+/** Whether a comment was written by one of the factory's own accounts. Throws if there are none to trust. */
+export function trustedCommentFilter(authors: readonly string[] = DEFAULT_TRUSTED_AUTHORS): (c: IssueComment) => boolean {
+  const trusted = authors.map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!trusted.length) throw new Error("issue-comment store needs at least one trusted author");
+  return (c) => trusted.includes((c.user?.login ?? "").toLowerCase());
+}
+
 /** `StateStore` on the work item's own issue: issue number = work-item id. */
 export function issueCommentStateStore(o: IssueStateStoreOptions): StateStore {
-  const trusted = (o.trustedAuthors ?? DEFAULT_TRUSTED_AUTHORS).map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (!trusted.length) throw new Error("issue-comment state store needs at least one trusted author");
-  const isTrusted = (c: IssueComment) => trusted.includes((c.user?.login ?? "").toLowerCase());
+  const isTrusted = trustedCommentFilter(o.trustedAuthors);
 
   async function find(id: WorkItemId): Promise<{ comment: IssueComment; state: PublicState } | undefined> {
     const ours = (await o.api.list(Number(id.slice(1)))).filter((c) => isStateComment(c.body) && isTrusted(c));
@@ -440,16 +445,31 @@ export interface SelectStoreOptions {
   fetch?: typeof globalThis.fetch;
 }
 
+/**
+ * In GitHub Actions the files next to the gate are the PR under test, so what the gate reads from them is
+ * the PR's word (#132, #133, ADR 0015). Throws there unless the issue store was asked for by name.
+ */
+export function refuseFileStoreInCi(kind: string | undefined, env: NodeJS.ProcessEnv = process.env): void {
+  if (env.GITHUB_ACTIONS && kind !== "issue") {
+    throw new Error("in GitHub Actions the file store would read the PR under test (ADR 0015); use --store issue");
+  }
+}
+
+/** Connection and trusted authors for a store on the work item's issue. Throws (a usage error) without repo or token. */
+export function issueStoreOptions(o: Omit<SelectStoreOptions, "kind" | "stateDir">): IssueStateStoreOptions {
+  const [owner, repo, extra] = (o.repo ?? "").split("/");
+  if (!owner || !repo || extra !== undefined) throw new Error("--store issue needs --repo owner/name");
+  if (!o.token) throw new Error("--store issue needs GITHUB_TOKEN");
+  return {
+    api: githubIssueCommentApi({ owner, repo, token: o.token, ...(o.apiUrl ? { apiUrl: o.apiUrl } : {}), ...(o.fetch ? { fetch: o.fetch } : {}) }),
+    trustedAuthors: [...DEFAULT_TRUSTED_AUTHORS, ...(o.factoryLogins ?? [])],
+  };
+}
+
 /** Build the store a bin was asked for. Throws (a usage error) if the issue store lacks repo or token. */
 export function selectStateStore(o: SelectStoreOptions): StateStore {
   const kind = o.kind ?? "file";
   if (kind === "file") return fileStateStore(o.stateDir);
   if (kind !== "issue") throw new Error(`--store must be one of ${STORE_KINDS.join(", ")}`);
-  const [owner, repo, extra] = (o.repo ?? "").split("/");
-  if (!owner || !repo || extra !== undefined) throw new Error("--store issue needs --repo owner/name");
-  if (!o.token) throw new Error("--store issue needs GITHUB_TOKEN");
-  return issueCommentStateStore({
-    api: githubIssueCommentApi({ owner, repo, token: o.token, ...(o.apiUrl ? { apiUrl: o.apiUrl } : {}), ...(o.fetch ? { fetch: o.fetch } : {}) }),
-    trustedAuthors: [...DEFAULT_TRUSTED_AUTHORS, ...(o.factoryLogins ?? [])],
-  });
+  return issueCommentStateStore(issueStoreOptions(o));
 }

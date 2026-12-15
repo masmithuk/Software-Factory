@@ -6,14 +6,14 @@
 // - The clearance file and `.synthetic` markers clear data (layer 2). A change to them must be
 //   its own PR, so it can't ride along unnoticed in an agent's change, and it is tiered high
 //   (owner review, design §6) by `computeRisk()`.
-// - The guard log and work-item state are runtime files. Committing them is always wrong.
+// - The guard log, usage log and work-item state are runtime files. Committing them is always wrong.
 // Paths match at any depth, so an app in a subfolder (APP_DIR) is covered too.
 import { matchesGlob } from "./glob.js";
 
 /** Clear data; human-only, in a PR of their own. */
 export const CLEARANCE_GLOBS = ["**/.factory/data-clearance.yml", "**/.synthetic"];
 /** Written at run time by hooks and the orchestrator; never committed. */
-export const RUNTIME_ONLY_GLOBS = ["**/.factory/data-guard.log", "**/.factory/state/**"];
+export const RUNTIME_ONLY_GLOBS = ["**/.factory/data-guard.log", "**/.factory/state/**", "**/.factory/usage.jsonl"];
 
 /** GitHub's `pulls/{n}/files` entry, as much of it as this check reads. */
 export interface PullFile {

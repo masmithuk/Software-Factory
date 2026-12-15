@@ -260,7 +260,9 @@ describe.skipIf(!hasGit)("#114: review.js and usage.js use the trusted config th
     const base = join(dir, "base.yml");
     writeFileSync(base, toYaml({ caps: { max_tokens_per_task: 200_000 } }));
     const run = (...extra: string[]) =>
-      spawnSync("node", [join(factory, "orchestrator/dist/src/bin/usage.js"), "check", "--task", "#114", ...extra, dir], { encoding: "utf8" });
+      spawnSync("node", [join(factory, "orchestrator/dist/src/bin/usage.js"), "check", "--task", "#114", ...extra, dir],
+        // A local run: in Actions the file log is refused altogether (#132).
+        { encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: "" } });
     expect(run().status, "without --config the PR's raised cap applies").toBe(0);
     const r = run("--config", base);
     expect(r.status, r.stdout + r.stderr).toBe(1);

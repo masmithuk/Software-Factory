@@ -1,5 +1,5 @@
 {
-  "description": "factory-core safety hooks. Deny by default (ADR 0016): every guard runs before every tool and refuses any tool it doesn't know. Live-data guard (#5): design §8, ADR 0004. Core safety (#6): secrets, protected paths, git safety, tests-must-run; ADR 0011, 0012. Cost cap before every model run (#116, #144). Sandbox preflight (#115, #145): before every tool, with an early warning at SessionStart; ADR 0014. Usage recorder (#52): Stop/SubagentStop, fails open (ADR 0012).",
+  "description": "factory-core safety hooks. Deny by default (ADR 0016): every guard runs before every tool and refuses any tool it doesn't know. Live-data guard (#5): design §8, ADR 0004. Core safety (#6): secrets, protected paths, git safety, tests-must-run; ADR 0011, 0012. Cost cap before every model run (#116, #144). Sandbox preflight (#115, #145): before every tool, with an early warning at SessionStart; ADR 0014. Usage recorder (#52): Stop/SubagentStop, fails open (ADR 0012). Paused work items (#138): SessionStart, fails open.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,15 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/core-safety/dist/bin/sandbox-preflight.js\" || exit 2",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/usage-recorder/dist/bin/list-paused.js\" || exit 0",
             "timeout": 30
           }
         ]

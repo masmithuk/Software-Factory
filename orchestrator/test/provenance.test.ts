@@ -86,6 +86,13 @@ describe("renderPrBody", () => {
     expect(body).toContain("- _no checks ran_");
   });
 
+  it("shows time spent paused on a limit, only when there was any (#138)", () => {
+    const pauses = [{ cause: "usage-limit" as const, from: "review", paused_at: "2026-12-15T09:30:00Z", ended_at: "2026-12-15T15:17:00Z", ended_by: "factory", via: "schedule" as const }];
+    const body = renderPrBody({ provenance: { ...minimal, pauses }, whatChanged: ["x"] });
+    expect(body).toContain("| Pauses | usage-limit, 2026-12-15T09:30:00Z to 2026-12-15T15:17:00Z, resumed by factory |");
+    expect(renderPrBody({ provenance: minimal, whatChanged: ["x"] })).not.toContain("| Pauses |");
+  });
+
   it("keeps table cells on one row", () => {
     const body = renderPrBody({ provenance: { ...minimal, requirement: "a | b\nc" }, whatChanged: ["x"] });
     expect(body).toContain("| Requirement | a \\| b c |");

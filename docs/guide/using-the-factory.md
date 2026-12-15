@@ -11,6 +11,7 @@ The factory is at v1. The [design](../design.md) describes a fully automatic loo
 | Safety hooks in your Claude Code sessions | Automatic |
 | Checks on every PR | Automatic |
 | Agent review | When you add the `factory:review` label |
+| Waiting when tokens run out, then carrying on with the review | Automatic. See [When tokens run out](operations.md#when-tokens-run-out) |
 | Planning and building | You ask Claude, in a normal session |
 | Fixing what the review finds | You ask Claude, or do it yourself |
 | PR description and provenance | You or Claude fill in the template |
@@ -173,6 +174,10 @@ Add only one resume label.
 **Reset or keep?** The factory counts how many times it has tried to fix an item. By default that count is **kept**. To start again from zero, add `factory:reset-counters` **before** the resume label. Reset it when you changed something real, such as the ticket or the code. Keep it if you're only retrying, or it can go round in circles and spend more.
 
 The factory replies on the issue to say what it did, or why it refused.
+
+## A `factory:paused` ticket
+
+The factory ran out of tokens part way. Nothing has failed, and it usually carries on by itself. The comment on the ticket says why, when, and how to carry on sooner. See [When tokens run out](operations.md#when-tokens-run-out).
 
 ## Weekly digest
 

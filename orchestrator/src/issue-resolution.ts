@@ -83,6 +83,26 @@ export function isAutomatedActor(sender: IssuesEvent["sender"], opts: ResolveOpt
   return (opts.factoryLogins ?? []).some((f) => f.trim() && f.trim().toLowerCase() === login.toLowerCase());
 }
 
+/**
+ * Why this account may not act on the factory's behalf, or undefined if it may: a person, not the factory,
+ * with write access. A failed lookup refuses (fails closed). Shared by resume/abandon and `factory:resume` (#138).
+ */
+export async function refuseActor(sender: IssuesEvent["sender"], lookup: PermissionLookup, opts: ResolveOptions = {}, what = "resolve a blocked item"): Promise<string | undefined> {
+  const actor = sender?.login ?? "";
+  if (!actor) return "event has no sender";
+  if (isAutomatedActor(sender, opts)) return `${actor} is a bot or the factory's own account; only a person can ${what}`;
+  let permission: string;
+  try {
+    permission = await lookup(actor);
+  } catch (err) {
+    return `could not check ${actor}'s permission: ${(err as Error).message}`;
+  }
+  if (!(RESOLVER_PERMISSIONS as readonly string[]).includes(permission)) {
+    return `${actor} has ${permission || "no"} access; write access is needed to ${what}`;
+  }
+  return undefined;
+}
+
 /** Read the event: what action, on which work item, by whom. No network. */
 export function readIssueEvent(e: IssuesEvent, opts: ResolveOptions = {}): Intent {
   const issue = e.issue;
@@ -134,15 +154,8 @@ export async function decideIssueEvent(e: IssuesEvent, lookup: PermissionLookup,
   if (intent.outcome !== "act") return intent;
   const { issue, work_item, actor, action } = intent;
 
-  let permission: string;
-  try {
-    permission = await lookup(actor);
-  } catch (err) {
-    return { outcome: "reject", why: `could not check ${actor}'s permission: ${(err as Error).message}`, issue, actor };
-  }
-  if (!(RESOLVER_PERMISSIONS as readonly string[]).includes(permission)) {
-    return { outcome: "reject", why: `${actor} has ${permission || "no"} access; write access is needed to resolve a blocked item`, issue, actor };
-  }
+  const refused = await refuseActor(e.sender, lookup, opts);
+  if (refused) return { outcome: "reject", why: refused, issue, actor };
 
   const resolution = { by: { kind: "human" as const, login: actor } };
   const event: Extract<WorkEvent, { type: "resume" | "abandon" }> =

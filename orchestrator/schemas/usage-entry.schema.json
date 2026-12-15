@@ -44,8 +44,12 @@
     },
     "cost_usd": { "type": "number", "minimum": 0 },
     "outcome": {
-      "description": "usage_unknown: the run happened but its token usage could not be read (tokens are 0; #52).",
-      "enum": ["ok", "failed", "cap-hit", "escalated", "aborted", "usage_unknown"]
+      "description": "usage_unknown: the run happened but its token usage could not be read (tokens are 0; #52). paused: the run stopped on a limit (#138). With model `none`, paused and resumed mark an event, not a run.",
+      "enum": ["ok", "failed", "cap-hit", "escalated", "aborted", "usage_unknown", "paused", "resumed"]
+    },
+    "pause_cause": {
+      "description": "Which limit, for paused and resumed (#138).",
+      "enum": ["rate-limit", "usage-limit", "budget", "credit"]
     }
   }
 }

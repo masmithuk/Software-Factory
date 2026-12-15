@@ -55,6 +55,43 @@ const UNREADABLE = "(unreadable)";
 const jsonl = (rows: unknown[]) => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
 const CAP_200K = "caps:\n  max_tokens_per_task: 200000\n";
 
+describe("the monthly budget (#138)", () => {
+  const at = (timestamp: string, input: number, id = "#7") => ({ ...hookRow(id, input), timestamp });
+  const NOW = () => new Date("2026-12-15T09:30:00Z");
+  const go = (config: string, rows: unknown[]) => {
+    const files: Record<string, string> = {
+      [`${ROOT}/.factory/config.yml`]: config, [`${ROOT}/.factory/usage.jsonl`]: jsonl(rows), [`${ROOT}/.git/HEAD`]: "ref: refs/heads/feat/116-x\n",
+    };
+    return costCap(
+      { cwd: ROOT, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { subagent_type: "fixer" } },
+      { readFile: (p) => files[p], projectRoot: () => ROOT, isDir: (p) => p === `${ROOT}/.git`, now: NOW },
+    );
+  };
+  const BUDGET = "budget:\n  monthly_tokens: 1000   # all tickets\n";
+
+  it("refuses a dispatch once every ticket's spend this month reaches it, with a pause event", () => {
+    const r = go(BUDGET, [at("2026-12-02T00:00:00Z", 600), at("2026-12-03T00:00:00Z", 400, ITEM)]);
+    expect(r.decision).toBe("block");
+    expect(JSON.stringify(r)).toContain('\\"type\\":\\"pause\\",\\"cause\\":\\"budget\\",\\"resume_at\\":\\"2027-01-01T00:00:00.000Z\\"');
+  });
+
+  it("doesn't count last month, and is off when unset or null", () => {
+    expect(go(BUDGET, [at("2026-11-30T23:59:59Z", 5_000)]).decision).toBe("allow");
+    for (const c of ["", "budget:\n  monthly_tokens: null\n", "budget: { monthly_tokens: null, warn_at_percent: 50 }\n"]) {
+      expect(go(c, [at("2026-12-02T00:00:00Z", 5_000)]).decision, c).toBe("allow");
+    }
+  });
+
+  it("fails closed on a budget it can't read", () => {
+    expect(go("budget:\n  monthly_tokens: lots\n", []).decision).toBe("block");
+  });
+
+  it("the per-task cap is checked first, and still blocks", () => {
+    const r = go(`${BUDGET}caps:\n  max_tokens_per_task: 500\n`, [at("2026-12-02T00:00:00Z", 2_000, ITEM)]);
+    expect(JSON.stringify(r)).toContain("guard_tripped");
+  });
+});
+
 describe("#116 reproduction: fix round 2 over the cap", () => {
   // The reviewer's exact steps: cap 200,000; 210,000 capped tokens already logged for the
   // work item, all from hook rows; the fix skill briefs the `fixer` subagent for round 2.

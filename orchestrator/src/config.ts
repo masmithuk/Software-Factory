@@ -36,6 +36,15 @@ export interface FactoryConfig {
     high_risk_to_human: boolean;
   };
   caps: { max_tokens_per_task: number };
+  /** The whole factory's spend per calendar month, UTC (#138). Reaching it pauses work; the per-task cap blocks. */
+  budget: {
+    /** Tokens across every work item. null: no budget. */
+    monthly_tokens: number | null;
+    /** Warn the team once this share of the budget is spent. */
+    warn_at_percent: number;
+  };
+  /** Time zone for times shown to people, e.g. `Europe/London`. */
+  time_zone: string;
   recurrence: {
     /**
      * How much one occurrence counts towards the thresholds (normal = 1).
@@ -90,6 +99,8 @@ export const DEFAULT_CONFIG: FactoryConfig = {
     high_risk_to_human: true,
   },
   caps: { max_tokens_per_task: 200_000 },
+  budget: { monthly_tokens: null, warn_at_percent: 80 },
+  time_zone: "UTC",
   recurrence: {
     weights: { security: 2, high_path: 2 },
     security_categories: ["secret-like", "live-data-like", "injection", "dep-risk"],
@@ -145,6 +156,23 @@ const bool: Rule = (v, path, issues) => {
 const positiveInt: Rule = (v, path, issues) => {
   if (typeof v === "number" && Number.isInteger(v) && v > 0) return v;
   issues.push({ path, message: `expected a whole number greater than 0, got ${describeValue(v)}` });
+};
+
+const percent: Rule = (v, path, issues) => {
+  if (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 100) return v;
+  issues.push({ path, message: `expected a whole number from 1 to 100, got ${describeValue(v)}` });
+};
+
+const timeZone: Rule = (v, path, issues) => {
+  try {
+    if (typeof v === "string") {
+      new Intl.DateTimeFormat("en-GB", { timeZone: v });
+      return v;
+    }
+  } catch {
+    // Not a zone Node knows: reported below.
+  }
+  issues.push({ path, message: `expected a time zone such as "Europe/London", got ${describeValue(v)}` });
 };
 
 const oneOf =
@@ -248,6 +276,8 @@ const SHAPE: Shape = {
     high_risk_to_human: bool,
   },
   caps: { max_tokens_per_task: positiveInt },
+  budget: { monthly_tokens: (v, path, issues) => (v === null ? v : positiveInt(v, path, issues)), warn_at_percent: percent },
+  time_zone: timeZone,
   recurrence: {
     weights: { security: positiveInt, high_path: positiveInt },
     security_categories: categoryList,

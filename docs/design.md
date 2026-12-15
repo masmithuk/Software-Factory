@@ -73,7 +73,11 @@ intake → planned → building → checks → review → fixing ⇄ checks
 any state → blocked (escalated to human)
 blocked → building | checks | fixing (human resumes; fix-round counter reset or kept)
 blocked → abandoned (human closes it)
+any open state → paused (out of tokens) → the same state
+paused → blocked (a guard trips)
 ```
+`paused` waits on something outside the item (a busy API, plan usage, the monthly budget, API credit); `blocked` waits on a human decision (ADR 0017).
+
 Transitions are only made by the orchestrator. Only a human leaves `blocked`, through a structured action on the `factory:blocked` issue (a label or closing it); an agent or comment text alone never does. Each resume or abandon is recorded in the item history and the provenance record (who, when, why).
 
 ## 5. The PR checks loop
@@ -119,6 +123,8 @@ Default triggers (all **configurable per repo**):
 - Cost cap hit
 - High-risk change after first review (Lite)
 
+Running out of tokens is not an escalation: the item pauses and carries on from the same step (ADR 0017). The per-task cost cap still blocks and escalates.
+
 Escalation = GitHub issue labelled `factory:blocked` containing: what was attempted, evidence, what is needed, and options.
 
 Example config:
@@ -144,6 +150,10 @@ escalation:
   high_risk_to_human: true
 caps:
   max_tokens_per_task: 200000
+budget:
+  monthly_tokens: null
+  warn_at_percent: 80
+time_zone: UTC
 models:
   classify: haiku
   build: sonnet
@@ -237,7 +247,7 @@ Structure:
 - Incremental re-review (changed files only).
 - Fix-round cap; known-fix lookup before fixing.
 - Small PRs encouraged (size bumps the risk tier).
-- No scheduled LLM jobs in Lite.
+- No scheduled LLM jobs in Lite. The hourly resume check makes no model call; it only restarts a run a person asked for that stopped on a limit (ADR 0017).
 
 Models by job (overridable): Haiku — classify, summarise, provenance; Sonnet — build, fix, review; Opus — planning and high-risk review.
 
@@ -248,7 +258,8 @@ Context:
 
 Policing:
 - Each run appends to the clone's usage log, in the user's home folder where agents can't write ([ADR 0016](decisions/0016-guards-deny-by-default.md)) (stage, task, model, tokens, outcome). In CI each run is recorded as a factory comment on the work item's issue instead, and the cap counts those (ADR 0015).
-- Hitting a cap escalates rather than continuing.
+- Hitting the per-task cap blocks and escalates rather than continuing.
+- Hitting an outside limit or the monthly budget pauses, with the reason and options on the ticket (ADR 0017). Never a more expensive model to get round it.
 - Weekly digest reports cost per merged PR, fix rounds per PR, aborted runs.
 
 ### Context discipline

@@ -6,7 +6,7 @@
 // only comments by the factory's own accounts are read; look-alikes by anyone else are ignored.
 // One comment per run, never edited, so two runs finishing together can't overwrite each other's spend.
 import { validate, type UsageEntry, type WorkItemId } from "./contracts.js";
-import { fencedJson, trustedCommentFilter, type IssueStateStoreOptions } from "./issue-state.js";
+import { fencedJson, trustedCommentFilter, type IssueComment, type IssueStateStoreOptions } from "./issue-state.js";
 
 export const USAGE_COMMENT_MARKER = "<!-- factory-usage v1 -->";
 const END_MARKER = "<!-- /factory-usage -->";
@@ -22,7 +22,9 @@ export function renderUsageComment(entry: UsageEntry): string {
   if (!r.ok) throw new Error(`invalid usage entry: ${r.errors.join("; ")}`);
   return [
     USAGE_COMMENT_MARKER,
-    `**Factory usage** for ${entry.work_item}: one agent run in CI. It counts towards the item's cost cap, so please don't edit or delete it.`,
+    isPauseEvent(entry)
+      ? `**Factory usage** for ${entry.work_item}: ${entry.outcome} (${entry.pause_cause ?? "cause unknown"}). No tokens used. Part of the factory's records, so please don't edit or delete it.`
+      : `**Factory usage** for ${entry.work_item}: one agent run in CI. It counts towards the item's cost cap, so please don't edit or delete it.`,
     "",
     "```json",
     fencedJson(entry),
@@ -30,6 +32,11 @@ export function renderUsageComment(entry: UsageEntry): string {
     END_MARKER,
     "",
   ].join("\n");
+}
+
+/** A pause or resume on its own: an event in the log, not an agent run (#138). */
+export function isPauseEvent(e: UsageEntry): boolean {
+  return e.model === "none" && (e.outcome === "paused" || e.outcome === "resumed");
 }
 
 export function isUsageComment(body: string | null | undefined): boolean {
@@ -66,6 +73,15 @@ export function issueCommentUsageStore(o: IssueStateStoreOptions): UsageStore {
       await o.api.create(Number(entry.work_item.slice(1)), renderUsageComment(entry));
     },
   };
+}
+
+/** Every factory usage record in the repo from `since` on, for the monthly budget (#138). Same trust rule as above. */
+export async function repoUsage(
+  api: { listSince(since: Date): Promise<IssueComment[]> },
+  isTrusted: (c: IssueComment) => boolean,
+  since: Date,
+): Promise<UsageEntry[]> {
+  return (await api.listSince(since)).filter((c) => isUsageComment(c.body) && isTrusted(c)).map((c) => parseUsageComment(c.body ?? ""));
 }
 
 /**

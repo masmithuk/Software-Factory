@@ -1,0 +1,177 @@
+# Software Factory — carry on paused work items (#138, design §4, §11, ADR 0013, ADR 0015).
+#
+# A work item pauses when tokens run out: a busy API, the plan's usage limit, the factory's monthly budget, or API credit.
+#   every hour             → carries on each item whose reset time has passed, or whose budget now has room
+#   label  factory:resume  → carries on that item now. Only a person with write access: bots, github-actions[bot] and
+#                            the factory's own account are refused. It can't get round the monthly budget.
+# Carrying on moves the item back to the step it stopped at and runs the stopped job again, if the PR hasn't changed.
+# The restarted review spends tokens; this workflow itself makes no model calls and holds no secrets beyond its own token.
+# Both triggers run the default branch's latest commit, never a PR's or another branch's. There is no manual trigger,
+# because that could run any branch's copy of this file with these permissions. It trusts only state the factory wrote on the item's issue.
+#
+# Setup: copy this file to .github/workflows/factory-resume.yml, set the `# per-repo` lines to match
+# factory-resolve.yml, and create the labels factory:paused, factory:resume and factory:status.
+name: Factory resume
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+# Per issue, because GitHub drops all but the newest waiting run of a group. If the hourly check and a label reach the
+# same item together, the state store refuses the second save, so the run is never started twice.
+concurrency:
+  group: factory-resume-${{ github.event.issue.number || 'hourly' }}
+  cancel-in-progress: false
+
+env:
+  FACTORY_REPO: masmithuk/software-factory      # per-repo
+  FACTORY_REF: v0.1.0                           # per-repo: a released tag or its SHA, never a branch
+  FACTORY_LOGINS: ""                            # per-repo: comma-separated accounts the factory acts as
+
+jobs:
+  resume:
+    name: resume-paused
+    needs: look
+    # A label (`pause.js resume` then checks that a person with write access added it), or a look that found something.
+    if: >-
+      !cancelled() && (github.event.label.name == 'factory:resume' ||
+      (needs.look.result == 'success' && needs.look.outputs.count != '0'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write        # run the stopped job again
+      contents: read
+      issues: write
+      pull-requests: read   # has the PR changed since?
+    steps:
+      # The job's own `if` already stops here when `look` found nothing. This stops the steps too, should that change.
+      - name: Anything paused?
+        if: github.event_name != 'issues'
+        env:
+          COUNT: ${{ needs.look.outputs.count }}
+        run: |
+          if [ "$COUNT" = 0 ]; then echo "Nothing is paused."; echo "IDLE=1" >> "$GITHUB_ENV"; fi
+
+      - uses: actions/checkout@v4
+        if: env.IDLE != '1'
+        with:
+          persist-credentials: false
+
+      # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
+      # workflow made, with the live-eval report attached, or the commit SHA of one. A tag alone proves
+      # nothing. The plugin pin in .claude/settings.json must be the same ref, or agents run unchecked code.
+      - name: Check the factory pin is a release
+        if: env.FACTORY_REPO != github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$FACTORY_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            tags="$FACTORY_REF"
+          elif [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            tags=$(gh api --paginate "repos/$FACTORY_REPO/releases?per_page=100" | jq -r '.[] | select(.draft | not) | .tag_name')
+          else
+            echo "::error::FACTORY_REF must be a factory release tag (vX.Y.Z) or the full commit SHA of one, not '$FACTORY_REF'."; exit 1
+          fi
+          pinned=""
+          for tag in $tags; do
+            release=$(gh api "repos/$FACTORY_REPO/releases/tags/$tag" 2> /dev/null) || continue
+            jq -e '(.draft | not) and (.prerelease | not) and .author.login == "github-actions[bot]"
+              and any(.assets[]; .name == "evals-latest.json")' <<< "$release" > /dev/null || continue
+            sha=$(gh api "repos/$FACTORY_REPO/commits/$tag" 2> /dev/null | jq -r .sha) || continue
+            if [ "$FACTORY_REF" = "$tag" ] || [ "$FACTORY_REF" = "$sha" ]; then pinned="$tag"; break; fi
+          done
+          if [ -z "$pinned" ]; then
+            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (no GitHub Release made by the release workflow with evals-latest.json). Pin a released version."; exit 1
+          fi
+          if [ -f .claude/settings.json ]; then
+            refs=$(jq -r --arg repo "$FACTORY_REPO" '.extraKnownMarketplaces // {} | .[] | .source
+              | select((.repo // "" | ascii_downcase) == ($repo | ascii_downcase)) | .ref // "(none)"' .claude/settings.json)
+            for ref in $refs; do
+              if [ "$ref" != "$FACTORY_REF" ]; then
+                echo "::error::.claude/settings.json pins the factory plugin to $ref, but FACTORY_REF is $FACTORY_REF. Pin both to the same release."; exit 1
+              fi
+            done
+          fi
+          echo "Factory pin $FACTORY_REF is release $pinned."
+
+      - name: Get the factory
+        if: env.IDLE != '1' && env.FACTORY_REPO != github.repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FACTORY_REPO }}
+          ref: ${{ env.FACTORY_REF }}
+          path: .factory-tool
+          persist-credentials: false
+
+      - name: Locate the factory
+        if: env.IDLE != '1'
+        run: |
+          if [ "${FACTORY_REPO,,}" = "${GITHUB_REPOSITORY,,}" ]; then dir="$GITHUB_WORKSPACE"; else dir="$GITHUB_WORKSPACE/.factory-tool"; fi
+          echo "FACTORY_DIR=$dir" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        if: env.IDLE != '1'
+        with:
+          node-version: 22
+
+      - name: Build the orchestrator
+        if: env.IDLE != '1'
+        working-directory: ${{ env.FACTORY_DIR }}
+        run: npm ci && npm run build -w orchestrator
+
+      # The event payload is read from $GITHUB_EVENT_PATH, never inlined into a script.
+      - name: Carry on
+        if: env.IDLE != '1'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          bin="$FACTORY_DIR/orchestrator/dist/src/bin"
+          code=0
+          if [ "$EVENT" = issues ]; then
+            node "$bin/pause.js" resume --event "$GITHUB_EVENT_PATH" \
+              --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" "$GITHUB_WORKSPACE" || code=$?
+            if [ "$code" -eq 1 ]; then echo "::warning::factory:resume was refused; the issue says why."; exit 0; fi
+          else
+            node "$bin/pause.js" resume-due \
+              --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" "$GITHUB_WORKSPACE" || code=$?
+          fi
+          exit "$code"
+
+      - name: Update the factory status
+        if: always() && env.IDLE != '1'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/pause.js" status \
+            --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" "$GITHUB_WORKSPACE"
+
+  # Runs first. Most hours there is nothing to do, so find out with a read-only token before installing anything.
+  # It checks out no code, so nothing from a PR can reach it.
+  look:
+    name: anything-paused
+    if: github.event_name != 'issues'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read
+      pull-requests: read
+    outputs:
+      count: ${{ steps.look.outputs.count }}
+    steps:
+      - name: Look for paused items
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/$GITHUB_REPOSITORY/issues?labels=factory:paused&state=open&per_page=1" --jq length)
+          echo "Paused: $count"
+          echo "count=$count" >> "$GITHUB_OUTPUT"

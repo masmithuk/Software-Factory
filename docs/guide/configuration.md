@@ -24,6 +24,7 @@ Every setting is optional. Leave one out and you get the default shown here. A s
 
 | Setting | Default | What it does | Used by |
 |---|---|---|---|
+| `time_zone` | `UTC` | Time zone for times shown to people, such as when a paused ticket carries on. For example `Europe/London` | CI |
 | `edition` | `lite` | `lite` or `enterprise`. In Lite, a high-risk change goes to a person after one review. The Enterprise add-on has no extra rules yet | Loop |
 
 ## `risk`: how changes are tiered
@@ -56,6 +57,15 @@ If several reasons apply, the tier still only goes up by one. A list you set rep
 | Setting | Default | What it does | Used by |
 |---|---|---|---|
 | `caps.max_tokens_per_task` | `200000` | Tokens one ticket may use before the factory refuses to start more agents. CI and your machine count separately. See [Costs and caps](operations.md#costs-and-caps) | CI, hooks |
+
+## `budget`: monthly limit
+
+| Setting | Default | What it does | Used by |
+|---|---|---|---|
+| `budget.monthly_tokens` | `null` | Tokens all tickets together may use in a calendar month (UTC). At the limit, work **pauses** until next month or until you raise this. `null` means no budget. CI and your machine count separately. See [When tokens run out](operations.md#when-tokens-run-out) | CI, hooks |
+| `budget.warn_at_percent` | `80` | Warn on the **Factory status** issue once this much of the budget is used | CI |
+
+Only a merged change to this file raises the budget. A label or a comment can't.
 
 ## `recurrence`: learning from repeats
 

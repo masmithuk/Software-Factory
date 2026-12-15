@@ -84,6 +84,7 @@ function expr(
     if (e === "github.event.pull_request.head.sha") return PR.head;
     if (e === "github.event.pull_request.base.sha") return PR.base;
     if (e === "github.event.pull_request.base.ref") return "main";
+    if (e === "github.event_name") return ctx.env.GITHUB_EVENT_NAME ?? "pull_request";
     if (e === "github.repository") return "example-org/example-app";
     if (e === "github.token") return ctx.secrets?.GITHUB_TOKEN ?? "";
     if ((m = e.match(/^secrets\.(\w+)$/))) return ctx.secrets?.[m[1]!] ?? "";
@@ -221,6 +222,8 @@ function runJob(
     GITHUB_STEP_SUMMARY: summary,
     GITHUB_REPOSITORY: "example-org/example-app",
     GITHUB_ACTIONS: "true", // always set by the real runner
+    GITHUB_RUN_ID: "777",
+    GITHUB_RUN_ATTEMPT: opts.env?.GITHUB_RUN_ATTEMPT ?? "1",
     // Lets a test model a PR that reaches the run's artifact storage directly (with the runner's token).
     EMULATOR_ARTIFACTS: artifacts,
   };

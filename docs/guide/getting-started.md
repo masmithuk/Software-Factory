@@ -67,15 +67,16 @@ cp -n "$FACTORY/templates/.factory/config.yml" .factory/config.yml
 cp -n "$FACTORY/templates/.github/pull_request_template.md" .github/pull_request_template.md
 cp -n "$FACTORY/templates/.github/workflows/factory.yml" .github/workflows/factory.yml
 cp -n "$FACTORY/templates/.github/workflows/factory-resolve.yml" .github/workflows/factory-resolve.yml
+cp -n "$FACTORY/templates/.github/workflows/factory-resume.yml" .github/workflows/factory-resume.yml
 ```
 
 If you already had a `CLAUDE.md` or `.claude/settings.json`, copy the template's contents into yours by hand. Keep the whole `sandbox` block.
 
-**Set the version.** It must be the same in all three files, or CI fails. This sets it and prints the three lines:
+**Set the version.** It must be the same in all four files, or CI fails. This sets it and prints the four lines:
 
 ```sh
 sed -i.bak "s/\"ref\": \"v[0-9.]*\"/\"ref\": \"$FACTORY_VERSION\"/" .claude/settings.json
-sed -i.bak "s/^  FACTORY_REF: v[0-9.]*/  FACTORY_REF: $FACTORY_VERSION/" .github/workflows/factory.yml .github/workflows/factory-resolve.yml
+sed -i.bak "s/^  FACTORY_REF: v[0-9.]*/  FACTORY_REF: $FACTORY_VERSION/" .github/workflows/factory.yml .github/workflows/factory-resolve.yml .github/workflows/factory-resume.yml
 rm -f .claude/settings.json.bak .github/workflows/*.bak
 grep -n "\"ref\"\|^  FACTORY_REF" .claude/settings.json .github/workflows/factory*.yml
 ```
@@ -213,6 +214,9 @@ gh label create "factory:resume-building" --description "Resume a blocked item a
 gh label create "factory:resume-fixing" --description "Resume a blocked item at fix" --color 0e8a16
 gh label create "factory:resume-checks" --description "Resume a blocked item at checks" --color 0e8a16
 gh label create "factory:reset-counters" --description "Add before a resume label to reset fix rounds" --color fbca04
+gh label create "factory:paused" --description "Out of tokens for now; carries on by itself if it can" --color fbca04
+gh label create "factory:resume" --description "Carry on a paused ticket now" --color 0e8a16
+gh label create "factory:status" --description "The factory's status issue" --color c5def5
 ```
 
 **The reviewer's token.** The first command signs you in and prints a token. The second asks you to paste it. Never put it in a file or a chat:

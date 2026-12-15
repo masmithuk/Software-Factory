@@ -16,26 +16,66 @@ import { reviewScopeErrors } from "./review.js";
 import { writeWorkItemTier } from "./risk.js";
 
 export const STATES = [
-  "intake", "planned", "building", "checks", "review", "fixing", "ready", "merged", "blocked", "abandoned",
+  "intake", "planned", "building", "checks", "review", "fixing", "ready", "merged", "blocked", "abandoned", "paused",
 ] as const;
 export type WorkState = (typeof STATES)[number];
 
 /**
- * Allowed moves (design §4). Every open state may also go to `blocked`.
+ * Allowed moves (design §4). Every open state may also go to `blocked`, or to `paused` (#138).
  * `blocked` is left only by a human resolution (#32): resume or abandon.
+ * `paused` goes back to the state it came from (checked in `unpause`), or to `blocked` if a guard trips.
  */
 export const TRANSITIONS: Readonly<Record<WorkState, readonly WorkState[]>> = {
-  intake: ["planned", "blocked"],
-  planned: ["building", "blocked"],
-  building: ["checks", "blocked"],
-  checks: ["review", "fixing", "blocked"],
-  review: ["ready", "fixing", "blocked"],
-  fixing: ["checks", "blocked"],
-  ready: ["merged", "blocked"],
+  intake: ["planned", "blocked", "paused"],
+  planned: ["building", "blocked", "paused"],
+  building: ["checks", "blocked", "paused"],
+  checks: ["review", "fixing", "blocked", "paused"],
+  review: ["ready", "fixing", "blocked", "paused"],
+  fixing: ["checks", "blocked", "paused"],
+  ready: ["merged", "blocked", "paused"],
   merged: [],
   blocked: ["building", "checks", "fixing", "abandoned"],
   abandoned: [],
+  paused: ["intake", "planned", "building", "checks", "review", "fixing", "ready", "blocked"],
 };
+
+/**
+ * What a paused item is waiting for (#138). All of them are outside the item, so no work is lost:
+ * `rate-limit` a busy API, `usage-limit` the plan's window, `budget` the factory's monthly budget, `credit` billing.
+ * The per-task cost cap is not one of them: that blocks.
+ */
+export const PAUSE_CAUSES = ["rate-limit", "usage-limit", "budget", "credit"] as const;
+export type PauseCause = (typeof PAUSE_CAUSES)[number];
+
+/** Nothing we wait for takes longer than a month; a later time is a misreading. */
+const LONGEST_PAUSE_MS = 32 * 86_400_000;
+
+export interface PausedInfo {
+  cause: PauseCause;
+  /** The state to go back to. */
+  from: WorkState;
+  at: string;
+  /** When it carries on by itself. Absent for `credit`: only a person resumes that. */
+  resume_at?: string;
+  /** `resume_at` is our guess: the provider didn't say. */
+  estimated?: true;
+  /** CI only: the workflow run that stopped, to restart on resume, and its PR. */
+  run?: number;
+  pr?: number;
+}
+
+/** A pause that is over, kept for provenance and the digest. */
+export interface PauseRecord {
+  cause: PauseCause;
+  from: WorkState;
+  paused_at: string;
+  ended_at: string;
+  /** A login, or `factory` when the schedule or a guard ended it. */
+  ended_by: string;
+  via: "schedule" | "label" | "blocked";
+  run?: number;
+  pr?: number;
+}
 
 /** Where a human may send a blocked item back to (#32). */
 export const RESUME_TARGETS = ["building", "checks", "fixing"] as const;
@@ -121,10 +161,15 @@ export type WorkEvent =
   | { type: "guard_tripped"; guard: "data-guard" | "cost-cap"; detail: string }
   | { type: "escalate"; detail: string }
   | { type: "resume"; to: ResumeTarget; fix_rounds: "reset" | "keep"; resolution: HumanResolution }
-  | { type: "abandon"; resolution: HumanResolution };
+  | { type: "abandon"; resolution: HumanResolution }
+  /** Out of tokens, not failed (#138). From limits.ts or budget.ts, never from an agent. */
+  | { type: "pause"; cause: PauseCause; resume_at?: string; estimated?: boolean; run?: number; pr?: number }
+  /** `within_budget`: the orchestrator's own check that the monthly budget has room. Needed to leave a budget pause. */
+  | { type: "unpause"; via: "schedule"; within_budget?: boolean }
+  | { type: "unpause"; via: "label"; resolution: HumanResolution; within_budget?: boolean };
 
-/** Which state each event may arrive in. Guards and escalations may arrive in any open state. */
-const EVENT_FROM: Readonly<Record<EventType, readonly WorkState[] | "any-open">> = {
+/** Which state each event may arrive in. Guards and escalations may arrive in any open state, or while paused. */
+const EVENT_FROM: Readonly<Record<EventType, readonly WorkState[] | "any-open" | "open-or-paused">> = {
   intake_checked: ["intake"],
   plan_ready: ["planned"],
   build_done: ["building"],
@@ -132,10 +177,12 @@ const EVENT_FROM: Readonly<Record<EventType, readonly WorkState[] | "any-open">>
   review_done: ["review"],
   fix_done: ["fixing"],
   merged: ["ready"],
-  guard_tripped: "any-open",
-  escalate: "any-open",
+  guard_tripped: "open-or-paused",
+  escalate: "open-or-paused",
   resume: ["blocked"],
   abandon: ["blocked"],
+  pause: "any-open",
+  unpause: ["paused"],
 };
 
 export interface HistoryEntry {
@@ -169,6 +216,10 @@ export interface WorkItem {
   blocked?: BlockedInfo;
   /** Human resolutions of earlier blocks, oldest first (#32). For the provenance record. */
   resolutions?: ResolutionRecord[];
+  /** Set while `paused` (#138). */
+  paused?: PausedInfo;
+  /** Earlier pauses, oldest first. */
+  pauses?: PauseRecord[];
   history: HistoryEntry[];
 }
 
@@ -198,9 +249,9 @@ export function isTerminal(state: WorkState): boolean {
   return TRANSITIONS[state].length === 0;
 }
 
-/** Work can still move on its own: not terminal and not waiting on a human. */
+/** Work can still move on its own: not terminal, not waiting on a human and not paused. */
 export function isOpen(state: WorkState): boolean {
-  return !isTerminal(state) && state !== "blocked";
+  return !isTerminal(state) && state !== "blocked" && state !== "paused";
 }
 
 export function canTransition(from: WorkState, to: WorkState): boolean {
@@ -498,7 +549,65 @@ function decide(item: WorkItem, event: WorkEvent, config: FactoryConfig, now: Da
     case "resume":
     case "abandon":
       return resolve(item, event, now);
+
+    case "pause":
+      return pause(item, event, now);
+    case "unpause":
+      return unpause(item, event, now);
   }
+}
+
+/** Stop where we are and wait (#138). Nothing else on the item changes, so it carries on from the same step. */
+function pause(item: WorkItem, event: Extract<WorkEvent, { type: "pause" }>, now: Date): Decision {
+  const { cause, resume_at, run, pr } = event;
+  if (!(PAUSE_CAUSES as readonly unknown[]).includes(cause)) return { reject: `pause cause not recognised: ${String(cause)}` };
+  let until: string | undefined;
+  if (cause !== "credit") {
+    const wait = Date.parse(resume_at ?? "") - now.getTime();
+    if (!(wait > 0 && wait <= LONGEST_PAUSE_MS)) return { reject: `a ${cause} pause needs a resume_at in the next month` };
+    until = new Date(resume_at!).toISOString();
+  }
+  const id = (n: number | undefined) => (Number.isSafeInteger(n) && n! > 0 ? n : undefined);
+  const paused: PausedInfo = {
+    cause, from: item.state, at: now.toISOString(),
+    ...(until ? { resume_at: until } : {}),
+    ...(until && event.estimated ? { estimated: true as const } : {}),
+    ...(id(run) ? { run: run! } : {}),
+    ...(id(pr) ? { pr: pr! } : {}),
+  };
+  return { to: "paused", note: `${cause}: ${until ? `carries on after ${until}` : "waits for a person"}`, patch: { paused } };
+}
+
+/** Close the current pause: no longer paused, and one more record of it. */
+function endPause(item: WorkItem, by: string, via: PauseRecord["via"], now: Date): Partial<WorkItem> {
+  const p = item.paused;
+  if (!p) return {};
+  const record: PauseRecord = {
+    cause: p.cause, from: p.from, paused_at: p.at, ended_at: now.toISOString(), ended_by: by, via,
+    ...(p.run ? { run: p.run } : {}), ...(p.pr ? { pr: p.pr } : {}),
+  };
+  return { paused: undefined, pauses: [...(item.pauses ?? []), record] };
+}
+
+/** Carry on after a pause (#138): by the schedule once it is due, or by a person at any time. */
+function unpause(item: WorkItem, event: Extract<WorkEvent, { type: "unpause" }>, now: Date): Decision {
+  const p = item.paused;
+  if (!p) return { reject: "paused item has no pause record" };
+  let by = "factory";
+  if (event.via === "label") {
+    const bad = checkResolution(event.resolution);
+    if (bad) return { reject: bad };
+    by = oneLine(event.resolution.by.login);
+  }
+  // Only a merged config change makes room in the budget, never a label (#138).
+  if (p.cause === "budget" && event.within_budget !== true) {
+    return { reject: "the monthly budget is still spent; raise budget.monthly_tokens in a reviewed PR, or wait for next month" };
+  }
+  if (event.via === "schedule" && p.cause !== "budget") {
+    if (!p.resume_at) return { reject: `a ${p.cause} pause needs a person to resume it` };
+    if (now.getTime() < Date.parse(p.resume_at)) return { reject: `not before ${p.resume_at}` };
+  }
+  return { to: p.from, note: `resumed by ${event.via === "label" ? by : "the schedule"} after ${p.cause}`, patch: endPause(item, by, event.via, now) };
 }
 
 const MAX_RESOLUTION_TEXT = 500;
@@ -594,7 +703,10 @@ export function transition(
   now: Date = new Date(),
 ): TransitionResult {
   const allowedFrom = EVENT_FROM[event.type];
-  const accepted = allowedFrom === "any-open" ? isOpen(item.state) : allowedFrom.includes(item.state);
+  const accepted =
+    allowedFrom === "any-open" ? isOpen(item.state)
+    : allowedFrom === "open-or-paused" ? isOpen(item.state) || item.state === "paused"
+    : allowedFrom.includes(item.state);
   if (!accepted) return { ok: false, error: `event ${event.type} not allowed in state ${item.state}` };
 
   const d = decide(item, event, config, now);
@@ -619,10 +731,11 @@ export function transition(
     history: [...item.history, entry],
   };
   if ("block" in d) {
+    Object.assign(next, endPause(item, "factory", "blocked", now));
     next.blocked = {
       reason: d.block,
       detail: d.detail,
-      from: item.state,
+      from: item.paused?.from ?? item.state,
       notify: d.notify,
       ...(d.security ? { security: true as const } : {}),
     };

@@ -15,8 +15,9 @@ import {
 } from "./contracts.js";
 import { FINGERPRINTS_PATH } from "./fingerprints.js";
 import { PREVENTION_PATH, analyseRecurrence, groupKey, readFingerprintStore, readPreventionStore, type RecurrenceAction } from "./recurrence.js";
-import type { HistoryEntry, WorkItem } from "./state.js";
+import { PAUSE_CAUSES, type HistoryEntry, type PauseCause, type WorkItem } from "./state.js";
 import { STATE_DIR, loadWorkItem } from "./store.js";
+import { isPauseEvent } from "./usage-store.js";
 import { cappedTokens, readUsage } from "./usage.js";
 import { usageLogFile, usageRoot } from "./usage-log.js";
 
@@ -179,6 +180,16 @@ export interface CostLine {
   not_ok: string[];
 }
 
+/** Time spent waiting on one kind of limit this week (#138). */
+export interface PausedLine {
+  cause: PauseCause;
+  times: number;
+  /** Hours inside the week, added up over all items, to one decimal place. */
+  hours: number;
+  work_items: WorkItemId[];
+  still_paused: WorkItemId[];
+}
+
 export interface Digest {
   week: IsoWeek;
   shipped: ShippedItem[];
@@ -186,6 +197,7 @@ export interface Digest {
   orchestratorTransitions: number;
   humanActions: HumanAction[];
   escalations: EscalationLine[];
+  paused: PausedLine[];
   recurrences: RecurrenceLine[];
   cost: {
     runs: number;
@@ -210,9 +222,25 @@ function blockReason(note: string | undefined): { reason: string; detail: string
   return note && i > 0 ? { reason: note.slice(0, i), detail: note.slice(i + 2) } : { reason: "unknown", detail: note ?? "" };
 }
 
+function pausedTime(items: readonly WorkItem[], week: IsoWeek, now: Date): PausedLine[] {
+  const spans = items.flatMap((i) => [
+    ...(i.pauses ?? []).map((p) => ({ id: i.id, cause: p.cause, from: Date.parse(p.paused_at), to: Date.parse(p.ended_at), open: false })),
+    ...(i.paused ? [{ id: i.id, cause: i.paused.cause, from: Date.parse(i.paused.at), to: now.getTime(), open: true }] : []),
+  ]).filter((s) => s.from < week.end.getTime() && (s.open || s.to > week.start.getTime()));
+  return PAUSE_CAUSES.flatMap((cause): PausedLine[] => {
+    const mine = spans.filter((s) => s.cause === cause);
+    if (!mine.length) return [];
+    const ms = mine.reduce((sum, s) => sum + Math.max(0, Math.min(s.to, week.end.getTime()) - Math.max(s.from, week.start.getTime())), 0);
+    return [{
+      cause, times: mine.length, hours: Math.round(ms / 360_000) / 10,
+      work_items: [...new Set(mine.map((s) => s.id))], still_paused: mine.filter((s) => s.open).map((s) => s.id),
+    }];
+  });
+}
+
 type RecurrenceConfig = Parameters<typeof analyseRecurrence>[2];
 
-export function buildDigest(src: DigestSources, week: IsoWeek, config: FactoryConfig | RecurrenceConfig): Digest {
+export function buildDigest(src: DigestSources, week: IsoWeek, config: FactoryConfig | RecurrenceConfig, now: Date = new Date()): Digest {
   const prov = new Map(src.provenance.map((p) => [p.work_item, p]));
   const items = [...src.workItems].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
 
@@ -277,7 +305,7 @@ export function buildDigest(src: DigestSources, week: IsoWeek, config: FactoryCo
   recurrences.sort((a, b) => b.total - a.total || a.category.localeCompare(b.category));
 
   // Cost: usage entries inside the week.
-  const runs = src.usage.filter((u) => inWeek(u.timestamp, week));
+  const runs = src.usage.filter((u) => inWeek(u.timestamp, week) && !isPauseEvent(u));
   const byStage: Record<string, number> = {};
   const byModel: Record<string, number> = {};
   const perItem = new Map<WorkItemId, CostLine>();
@@ -304,6 +332,9 @@ export function buildDigest(src: DigestSources, week: IsoWeek, config: FactoryCo
   for (const item of items) {
     if (item.state === "blocked" && item.blocked) {
       risks.push(`${item.id} is blocked (${item.blocked.reason}): ${item.blocked.detail}`);
+    } else if (item.paused) {
+      const p = item.paused;
+      risks.push(`${item.id} is paused (${p.cause}) and ${p.resume_at ? `carries on after ${p.resume_at}` : "needs a person to resume it"}`);
     } else if (item.risk_tier === "high" && item.state !== "merged" && item.state !== "abandoned") {
       risks.push(`${item.id} is high risk and still open (${item.state}); the owner restates the summary before merge`);
     }
@@ -324,6 +355,7 @@ export function buildDigest(src: DigestSources, week: IsoWeek, config: FactoryCo
     orchestratorTransitions,
     humanActions,
     escalations,
+    paused: pausedTime(items, week, now),
     recurrences,
     cost: {
       runs: runs.length,
@@ -388,6 +420,13 @@ export function renderDigest(d: Digest): string {
   else {
     out.push("| Work item | Date | Reason | Detail | Outcome |", "|---|---|---|---|---|");
     for (const e of d.escalations) out.push(`| ${e.work_item} | ${day(e.at)} | ${e.reason} | ${cell(e.detail)} | ${e.outcome} |`);
+  }
+
+  out.push("", "## Paused", "");
+  if (d.paused.length === 0) out.push("Nothing waited on a limit this week.");
+  else {
+    out.push("| Cause | Times | Hours | Work items | Still paused |", "|---|---|---|---|---|");
+    for (const p of d.paused) out.push(`| ${p.cause} | ${p.times} | ${p.hours} | ${p.work_items.join(", ")} | ${p.still_paused.join(", ") || "-"} |`);
   }
 
   out.push("", "## Recurrences", "");

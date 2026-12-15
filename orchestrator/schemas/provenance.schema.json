@@ -85,6 +85,25 @@
           "fix_rounds": { "enum": ["reset", "keep"] }
         }
       }
+    },
+    "pauses": {
+      "description": "Times the item waited on a limit (#138): which one, how long, who or what resumed it. Copy from `WorkItem.pauses`.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cause", "from", "paused_at", "ended_at", "ended_by", "via"],
+        "properties": {
+          "cause": { "enum": ["rate-limit", "usage-limit", "budget", "credit"] },
+          "from": { "type": "string", "minLength": 1 },
+          "paused_at": { "type": "string", "format": "date-time" },
+          "ended_at": { "type": "string", "format": "date-time" },
+          "ended_by": { "type": "string", "minLength": 1 },
+          "via": { "enum": ["schedule", "label", "blocked"] },
+          "run": { "type": "integer", "minimum": 1 },
+          "pr": { "type": "integer", "minimum": 1 }
+        }
+      }
     }
   }
 }

@@ -32,7 +32,7 @@ Ubuntu 24.04 and later also need an AppArmor profile: see [Claude Code's sandbox
 You always use a **released** version of the factory, never a branch. CI refuses anything else. List the releases:
 
 ```sh
-gh release list --repo masmithuk/software-factory
+gh release list --repo masmithuk/software-factory --exclude-drafts --exclude-pre-releases
 ```
 
 **If the list is empty, stop here.** There is nothing you can pin yet, so CI would fail on every PR. A factory maintainer has to [make the first release](operations.md#release-a-new-factory-version).
@@ -52,11 +52,11 @@ git clone --branch "$FACTORY_VERSION" https://github.com/masmithuk/software-fact
 (cd "$FACTORY" && npm ci && npm run build -w orchestrator)
 ```
 
-Keep this copy outside your own repo.
+Keep this copy outside your own repo. If `npm ci` mentions vulnerabilities, that's about the factory's own tools, not your app: leave them alone.
 
 ## 3. Copy the files into your repo
 
-The `-n` means files you already have are **not** overwritten:
+The `-n` means files you already have are **not** overwritten. On Linux, `cp` may warn that `-n` is "non-portable", which is harmless:
 
 ```sh
 cd "$APP"
@@ -102,39 +102,57 @@ EOF
 /CODEOWNERS    @your-username
 ```
 
-**Fill in the last section of `CLAUDE.md`** ("This repo"): your stack, the test command, and folders agents must not touch. Keep the file under 50 lines.
+**Finish `CLAUDE.md`.** Put your repo's name in the title, and fill in the last section ("This repo"): your stack, the test command, and folders agents must not touch. Keep the file under 50 lines.
 
-**Is your app in a subfolder?** Set `APP_DIR` near the top of `factory.yml`, for example `APP_DIR: apps/web`. Then you need two config files: `apps/web/.factory/config.yml` decides the checks, and the one in the repo root decides risk tiers and the cost cap.
+**Is your app in a subfolder?** Set `APP_DIR` near the top of `factory.yml`, for example `APP_DIR: apps/web`. Then you need two config files: `apps/web/.factory/config.yml` decides the checks, and the one in the repo root decides risk tiers and the cost cap. Make the second one, and remember to commit it in step 7:
+
+```sh
+mkdir -p apps/web/.factory
+cp .factory/config.yml apps/web/.factory/config.yml
+```
+
+**Other lines marked `# per-repo`** in the workflows can stay as they are. Leave `FACTORY_LOGINS` empty.
 
 ## 4. Set the checks for your app
 
-Open `.factory/config.yml`. Look at `checks.run` and make each command work for your app. An enabled check whose tool is missing is an **error**, not a pass, so CI stays red until it's fixed or turned off. The usual changes:
+Open `.factory/config.yml`. Look at `checks.run` and make each command work for your app. An enabled check whose tool is missing is an **error**, not a pass, so CI stays red until it's fixed or turned off.
+
+**First, make your tools skip `.factory-tool/`.** In CI the factory is downloaded into a folder of that name in your repo root. If your app is in the root too, ESLint and Vitest would check the factory's code as well as yours, and can fail because of it. The lines below already skip it. If you use another tool, set it up to ignore that folder. (TypeScript skips it by itself, and an app in a subfolder isn't affected.)
+
+```yaml
+    lint:       { enabled: true, format: eslint, command: "npx --no-install eslint . --ignore-pattern '.factory-tool/**' --format json" }
+    unit-tests: { enabled: true, format: vitest, command: "npx --no-install vitest run --exclude '.factory-tool/**' --reporter=json" }
+```
+
+Other usual changes:
 
 | If your app… | Change |
 |---|---|
 | has no ESLint | Set `enabled: false` on `lint`. It then shows as `skipped` |
-| uses Vitest 5 | Use the `unit-tests` line below. Vitest 5 prints an extra line that breaks the default command |
-| uses Jest or another test runner | Set `format: exit-code` and `command: "npm test"` |
+| uses Vitest 5 | Use this `unit-tests` line instead of the one above. Vitest 5 writes its report to a file instead of printing it, so the default command finds nothing to read |
+| uses Jest or another test runner | Set `format: exit-code` and `command: "npm test"`, and make it ignore `.factory-tool/` |
 | is a Next.js app | Use the `types` line below, so the route types exist first |
 
 ```yaml
     types:      { enabled: true, format: tsc, command: "npx --no-install next typegen && npx --no-install tsc --noEmit --pretty false" }
-    unit-tests: { enabled: true, format: vitest, command: "rm -f .vitest/report.json; npx --no-install vitest run --reporter=json --outputFile=.vitest/report.json >/dev/null; s=$?; cat .vitest/report.json; exit $s" }
+    unit-tests: { enabled: true, format: vitest, command: "rm -f .vitest/report.json; npx --no-install vitest run --exclude '.factory-tool/**' --reporter=json --outputFile=.vitest/report.json >/dev/null; s=$?; cat .vitest/report.json; exit $s" }
 ```
 
 With that `unit-tests` line, also add `.vitest/` to `.gitignore`.
 
-Then set `risk.paths.high` to the code that worries you most, such as `src/auth/**`. **Agents can't edit anything listed there**, so keep it short. [Configuration](configuration.md) explains every setting.
+Then set `risk.paths.high` to the code that worries you most, such as `src/auth/**`. Your list replaces the default one (`auth/**`, `infra/**`, `**/migrations/**`), and patterns start at the repo root. **Agents can't edit anything listed there**, so keep it short. [Configuration](configuration.md) explains every setting.
 
 ## 5. Mark your test data
 
 The factory never uses live data, and treats anything that looks real as real.
 
 - Put made-up test data in its own folder, such as `fixtures/synthetic/`, generated with a fixed seed.
-- Add an empty marker file to that folder, yourself: `touch fixtures/synthetic/.synthetic`. Agents can't create it, and it only counts once it's on `main`.
+- Add a marker file to that folder, yourself: `touch fixtures/synthetic/.synthetic`. Only its name matters, so it can be empty. Agents can't create it, and it only counts once it's on `main`.
 - Use values that can't belong to anyone: `example.com` emails, and Ofcom's drama phone numbers (07700 900000 to 900999).
 
 **Only if a test needs an email address that looks real:** set `data_guard.synthetic_email_domain` to a subdomain **you own**, such as `fixtures.your-org.uk`. In that domain's DNS, add an MX record with priority `0` and value `.` (a "null MX"), so mail to it is always rejected. Check it with `dig +short MX fixtures.your-org.uk`, which should print `0 .`. Otherwise leave the setting as `null`.
+
+This makes those addresses safe to use, because they can't reach anyone. It doesn't tell the guard to allow them: files that contain them still need to be in a `.synthetic` folder.
 
 ## 6. Try the checks locally
 
@@ -158,7 +176,7 @@ CI reads its config from `main`, never from the PR, so the setup has to be on `m
 cd "$APP"
 git switch main
 git add CLAUDE.md CODEOWNERS .gitignore .claude/settings.json .factory/config.yml .github
-git status --short
+git status --short          # app in a subfolder? also: git add apps/web/.factory/config.yml
 git commit -m "Set up the Software Factory"
 git push origin main
 ```
@@ -182,7 +200,7 @@ The list should show `factory-core@software-factory`, `Scope: project`, `Status:
 
 Run `git diff .claude/settings.json`. If the commands only moved things around, undo it with `git checkout .claude/settings.json`.
 
-Now start `claude` in your repo, choose to trust the folder, and type `/sandbox`. It should show the sandbox is on. If it only shows a **Dependencies** tab, something from step 1 is missing. Use a normal clone, not a git worktree.
+Now start `claude` in your repo, choose to trust the folder, and type `/sandbox`. It should show the sandbox is on. If it only shows a **Dependencies** tab, or `claude` won't start, something from step 1 is missing. Use a normal clone, not a git worktree.
 
 ## 9. Set up GitHub
 
@@ -225,7 +243,7 @@ gh pr create --title "Dry run of the factory" --body "Checks the factory setup. 
 gh pr checks --watch
 ```
 
-You should see:
+If the last command says no checks are reported, wait a few seconds and run it again. You should see:
 
 | Check | Expect |
 |---|---|

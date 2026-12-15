@@ -105,7 +105,7 @@ Each check in `checks.run` has three parts:
 | `checks.run.dependency-audit` | `true` | `npm-audit` | `npm audit --json --audit-level=high` |
 | `checks.run.a11y` | `false` | `pa11y` | `npx --no-install pa11y-ci --json` |
 
-`a11y` needs your app running and a `.pa11yci` file, so it's off until you set that up. Commands that work for Next.js and Vitest 5 are in [Getting started](getting-started.md#4-set-the-checks-for-your-app).
+`a11y` needs your app running and a `.pa11yci` file, so it's off until you set that up. If your app is in the repo root, the default `lint` and `unit-tests` commands also need to skip `.factory-tool/`. Commands that do that, and ones for Next.js and Vitest 5, are in [Getting started](getting-started.md#4-set-the-checks-for-your-app).
 
 ## `data_guard`
 

@@ -76,10 +76,11 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 
 | You see | Why | Fix |
 |---|---|---|
-| `FACTORY_REF … is not a factory release that passed the live eval` | That version was never released | Use one from `gh release list --repo masmithuk/software-factory`. If there are none, a maintainer needs to [release one](#release-a-new-factory-version) |
+| `FACTORY_REF … is not a factory release that passed the live eval` | That version was never released | Use one from `gh release list --repo masmithuk/software-factory --exclude-drafts --exclude-pre-releases`. If there are none, a maintainer needs to [release one](#release-a-new-factory-version) |
 | `.claude/settings.json pins the factory plugin to …, but FACTORY_REF is …` | The two versions differ | Make them the same, in `factory-resolve.yml` too |
 | `No verified results from trusted-scans` | An earlier job failed, so there was nothing to trust | Open `gate-inputs` and `trusted-scans`, and fix the first red one |
-| A check is `error` with `output is not JSON` | The tool isn't installed, or printed something extra | Fix the command or turn the check off: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
+| A check is `error` with `output is not JSON` | The tool isn't installed, or didn't print its report in the format expected | Fix the command or turn the check off: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
+| `lint` or `unit-tests` reports files in `.factory-tool/`, or far more tests than you have | Your tool is checking the factory's own code | Make it skip that folder: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
 | You fixed the config in the PR and it's still red | CI reads the config from `main` | Merge the config change first, in its own PR |
 | `runtime file, written by the hooks or the orchestrator; never commit it` | A local file was committed | `git rm --cached <file>`, and check [`.gitignore`](getting-started.md#3-copy-the-files-into-your-repo) |
 | `data clearance must be changed in its own PR` | A `.synthetic` marker or the clearance file is mixed in with other changes | Move it to its own PR |

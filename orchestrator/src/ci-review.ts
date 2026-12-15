@@ -5,7 +5,9 @@
 import type { FactoryConfig } from "./config.js";
 import type { ReviewerFindings, RiskResult, RiskTier, Severity, WorkItemId } from "./contracts.js";
 import { buildReviewBrief, CHECKLISTS, parseReviewerOutput, renderReviewPrompt, type ReviewBrief } from "./review.js";
-import { computeRisk, SCAN_SUPPRESSION, type ChangedFile, type ScanSuppression } from "./risk.js";
+import { parseDiff } from "./diff-parse.js";
+import type { PrDiff } from "./pr-diff.js";
+import { computeRisk, SCAN_SUPPRESSION, type ScanSuppression } from "./risk.js";
 import { transition, type BlockReason, type WorkState } from "./state.js";
 import type { StateStore } from "./store.js";
 
@@ -15,41 +17,14 @@ export const REVIEW_LABEL = "factory:review";
 /** Max reply characters echoed back in an error (keeps logs small and avoids dumping model output). */
 const MAX_ECHO = 200;
 
-/** Parses `git diff --numstat` output. Binary files (`-\t-`) count as 0 lines. Renames use the new path. */
-export function parseNumstat(text: string): ChangedFile[] {
-  const files: ChangedFile[] = [];
-  for (const line of text.split("\n")) {
-    const m = /^(-|\d+)\t(-|\d+)\t(.+)$/.exec(line.trimEnd());
-    if (!m) continue;
-    const lines = (m[1] === "-" ? 0 : Number(m[1])) + (m[2] === "-" ? 0 : Number(m[2]));
-    files.push({ path: renamedTo(m[3]!), changed_lines: lines });
-  }
-  return files;
-}
-
 /** Scanner suppression comments on lines a unified diff adds, by file (ADR 0015). */
 export function addedScanSuppressions(diff: string): ScanSuppression[] {
-  const found: ScanSuppression[] = [];
-  let file: string | undefined;
-  for (const line of diff.split("\n")) {
-    const header = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
-    if (header) {
-      file = header[1] === "/dev/null" ? undefined : header[1];
-      continue;
-    }
-    if (!file || !line.startsWith("+")) continue;
-    const m = SCAN_SUPPRESSION.exec(line);
-    if (m) found.push({ path: file, marker: m[1]! });
-  }
-  return found;
-}
-
-/** `a/{x => y}/b` → `a/y/b`; `x => y` → `y`. */
-function renamedTo(path: string): string {
-  const braced = /^(.*)\{(.*) => (.*)\}(.*)$/.exec(path);
-  if (braced) return `${braced[1]}${braced[3]}${braced[4]}`.replace(/\/\//g, "/");
-  const plain = / => (.+)$/.exec(path);
-  return plain ? plain[1]! : path;
+  return parseDiff(diff).flatMap(({ path, added }) =>
+    added.flatMap((line) => {
+      const m = SCAN_SUPPRESSION.exec(line);
+      return m ? [{ path, marker: m[1]! }] : [];
+    }),
+  );
 }
 
 const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
@@ -78,10 +53,8 @@ export function addedDependencies(before: string | undefined, after: string | un
 
 export interface PrepareInput {
   work_item: WorkItemId;
-  /** `git diff --no-color <base>...HEAD` */
-  diff: string;
-  /** `git diff --numstat <base>...HEAD` */
-  numstat: string;
+  /** What the PR changes, from `readPrDiff`: git's own answer, not the PR's (#152, #153). */
+  change: Pick<PrDiff, "files" | "hidden" | "diff">;
   added_dependencies?: string[];
   config: FactoryConfig;
   /** Returns the text of one checklist file from the review skill's `checklists/` folder. */
@@ -97,17 +70,18 @@ export interface PreparedReview {
 
 /** Computes the tier deterministically (§6), then builds the reviewer prompt with that tier's checklist. */
 export function prepareCiReview(input: PrepareInput): PreparedReview {
-  const suppressions = addedScanSuppressions(input.diff);
+  const suppressions = addedScanSuppressions(input.change.diff);
   const risk = computeRisk(
     {
       work_item: input.work_item,
-      files: parseNumstat(input.numstat),
+      files: input.change.files,
       ...(input.added_dependencies?.length ? { added_dependencies: input.added_dependencies } : {}),
       ...(suppressions.length ? { scan_suppressions: suppressions } : {}),
+      ...(input.change.hidden.length ? { hidden_content: input.change.hidden } : {}),
     },
     input.config,
   );
-  const brief = buildReviewBrief({ work_item: input.work_item, risk_tier: risk.tier, diff: input.diff });
+  const brief = buildReviewBrief({ work_item: input.work_item, risk_tier: risk.tier, diff: input.change.diff, hidden: input.change.hidden });
   const checklist = CHECKLISTS[risk.tier].map((f) => input.readChecklist(f)).join("\n\n");
   return { risk, brief, prompt: renderReviewPrompt(brief, checklist) };
 }

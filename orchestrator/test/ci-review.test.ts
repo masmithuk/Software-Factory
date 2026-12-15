@@ -9,7 +9,6 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   addedDependencies,
   agentInstructions,
-  parseNumstat,
   prepareCiReview,
   replyText,
   summariseReview,
@@ -22,23 +21,15 @@ const DIFF = readFileSync(here("./fixtures/review/demo-pr.diff"), "utf8");
 const SAVED = readFileSync(here("./fixtures/review/demo-pr.findings.sonnet.json"), "utf8");
 const CHECKLIST_DIR = here("../../plugins/factory-core/skills/review/checklists/");
 const readChecklist = (f: string) => readFileSync(CHECKLIST_DIR + f, "utf8");
-const NUMSTAT = "20\t0\tdemo-app/src/basket.ts\n15\t0\tdemo-app/test/basket.test.ts\n";
+const change = (diff = DIFF) => ({
+  diff,
+  hidden: [],
+  files: [{ path: "demo-app/src/basket.ts", changed_lines: 20 }, { path: "demo-app/test/basket.test.ts", changed_lines: 15 }],
+});
 // The saved reply is for work item #9 at medium tier.
 const brief9 = buildReviewBrief({ work_item: "#9", risk_tier: "medium", diff: DIFF });
 const envelope = (result: string, extra: Record<string, unknown> = {}) =>
   JSON.stringify({ type: "result", subtype: "success", is_error: false, result, ...extra });
-
-describe("parseNumstat", () => {
-  it("reads added+removed lines, binary files as 0, renames as the new path", () => {
-    const files = parseNumstat("3\t1\tsrc/a.ts\n-\t-\tlogo.png\n2\t2\tsrc/{old => new}/b.ts\n1\t0\tx.md => y.md\n\n");
-    expect(files).toEqual([
-      { path: "src/a.ts", changed_lines: 4 },
-      { path: "logo.png", changed_lines: 0 },
-      { path: "src/new/b.ts", changed_lines: 4 },
-      { path: "y.md", changed_lines: 1 },
-    ]);
-  });
-});
 
 describe("addedDependencies", () => {
   it("lists packages new in any dependency field; bad or missing JSON counts as empty", () => {
@@ -52,7 +43,7 @@ describe("addedDependencies", () => {
 
 describe("prepareCiReview", () => {
   it("computes the tier, then renders the author-blind prompt with that tier's checklist", () => {
-    const p = prepareCiReview({ work_item: "#20", diff: DIFF, numstat: NUMSTAT, config: DEFAULT_CONFIG, readChecklist });
+    const p = prepareCiReview({ work_item: "#20", change: change(), config: DEFAULT_CONFIG, readChecklist });
     expect(p.risk.tier).toBe("medium"); // no path rule matches demo-app/src → unknown-path default
     expect(p.brief.files).toEqual(["demo-app/src/basket.ts", "demo-app/test/basket.test.ts"]);
     expect(p.prompt).toMatch(/^work_item: #20\nrisk_tier: medium\n/);
@@ -63,14 +54,14 @@ describe("prepareCiReview", () => {
   it("uses both checklists at high tier and bumps on a new dependency", () => {
     const config = structuredClone(DEFAULT_CONFIG);
     config.risk.paths.high = ["demo-app/src/**"];
-    const p = prepareCiReview({ work_item: "#20", diff: DIFF, numstat: NUMSTAT, config, readChecklist });
+    const p = prepareCiReview({ work_item: "#20", change: change(), config, readChecklist });
     expect(p.risk.tier).toBe("high");
     for (const f of CHECKLISTS.high) expect(p.prompt).toContain(readChecklist(f).trim());
 
     config.risk.paths.high = [];
     config.risk.paths.low = ["demo-app/**"];
     const bumped = prepareCiReview({
-      work_item: "#20", diff: DIFF, numstat: NUMSTAT, config, readChecklist, added_dependencies: ["left-pad"],
+      work_item: "#20", change: change(), config, readChecklist, added_dependencies: ["left-pad"],
     });
     expect(bumped.risk.base_tier).toBe("low");
     expect(bumped.risk.tier).toBe("medium");
@@ -78,8 +69,8 @@ describe("prepareCiReview", () => {
 
   it("drops commit-message preamble so author reasoning never reaches the reviewer", () => {
     const p = prepareCiReview({
-      work_item: "#20", diff: `commit abc\nAuthor: Synthetic Tester\n\n    My plan was...\n\n${DIFF}`,
-      numstat: NUMSTAT, config: DEFAULT_CONFIG, readChecklist,
+      work_item: "#20", change: change(`commit abc\nAuthor: Synthetic Tester\n\n    My plan was...\n\n${DIFF}`),
+      config: DEFAULT_CONFIG, readChecklist,
     });
     expect(p.prompt).not.toContain("My plan was");
   });

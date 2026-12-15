@@ -129,7 +129,7 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 | `This PR is not linked to a ticket` | Just a notice. The PR counts under its own number | [Link it](using-the-factory.md#3-open-a-pr) if it has a ticket |
 | `No verified results from trusted-scans` | An earlier job failed, so there was nothing to trust | Open `gate-inputs` and `trusted-scans`, and fix the first red one |
 | A check is `error` with `output is not JSON` | The tool isn't installed, or didn't print its report in the format expected | Fix the command or turn the check off: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
-| `Could not work out this PR's risk tier`, or `trusted-scans` fails at **Work out the risk tier** | The PR's changes couldn't be compared with the base branch | Open that step's log. Update the branch from `main` and push |
+| `Could not work out this PR's risk tier`, or `trusted-scans` fails at **Work out the risk tier** | The PR's changes couldn't be compared with the base branch, or a file name isn't valid UTF-8 | Open that step's log. If it names a file, rename it. Otherwise update the branch from `main` and push |
 | You fixed the config in the PR and it's still red | CI reads the config from `main` | Merge the config change first, in its own PR |
 | `runtime file, written by the hooks or the orchestrator; never commit it` | A local file was committed | `git rm --cached <file>`, and check [`.gitignore`](getting-started.md#3-copy-the-files-into-your-repo) |
 | `data clearance must be changed in its own PR` | A `.synthetic` marker or the clearance file is mixed in with other changes | Move it to its own PR |

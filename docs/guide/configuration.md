@@ -17,7 +17,7 @@ Every setting is optional. Leave one out and you get the default shown here. A s
 | `escalation.on_data_guard: false` | Ignored, with a warning. The live-data guard always stops the work |
 | `escalation.on_cost_cap: false` | The work still stops. You just aren't told |
 | `caps.max_tokens_per_task: 0` | Error. It has to be a whole number above 0, so there's no "unlimited" |
-| `risk.paths.low` covering the factory's own files | No effect. Changes to `.factory/config.yml`, `.factory/data-clearance.yml`, `.github/workflows/`, `.npmrc` and scanner ignore files are always high risk, and so is adding a `nosemgrep` comment |
+| `risk.paths.low` covering the factory's own files | No effect. Changes to `.factory/config.yml`, `.factory/data-clearance.yml`, `.github/workflows/`, `.npmrc`, `.gitattributes`, `.gitmodules` and scanner ignore files are always high risk. So is adding a `nosemgrep` comment, or a file the diff can't show, such as an image |
 | `risk.paths.high: []` | Agents still can't edit `.factory/`, `.github/` or `CODEOWNERS` |
 
 ## General
@@ -31,8 +31,8 @@ Every setting is optional. Leave one out and you get the default shown here. A s
 
 | Setting | Default | What it does | Used by |
 |---|---|---|---|
-| `risk.paths.low` | `["docs/**", "**/*.md"]` | Files that start at low risk. A file that matches nothing is medium | CI |
-| `risk.paths.high` | `["auth/**", "infra/**", "**/migrations/**"]` | Files that start at high risk. **Agents can't edit these.** Patterns start at the repo root, so use `src/auth/**` if that's where yours is | CI, hooks |
+| `risk.paths.low` | `["docs/**", "**/*.md"]` | Files that start at low risk. A file that matches nothing is medium. Upper and lower case must match exactly | CI |
+| `risk.paths.high` | `["auth/**", "infra/**", "**/migrations/**"]` | Files that start at high risk. CI ignores letter case here, and moving a file out counts too. **Agents can't edit these.** Patterns start at the repo root, so use `src/auth/**` if that's where yours is | CI, hooks |
 | `risk.bump.max_changed_lines` | `400` | More changed lines than this raises the tier by one | CI |
 | `risk.bump.size_exclude` | `["**/test/**", "**/*.test.*", "**/fixtures/**", "**/package-lock.json"]` | Files whose lines don't count towards that limit | CI |
 | `risk.bump.high_paths_threshold` | `2` | Touching this many high-risk files counts as a reason to raise the tier | CI |

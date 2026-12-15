@@ -7,6 +7,7 @@ import type { FactoryConfig } from "./config.js";
 import type { RiskReason, RiskResult, RiskTier, WorkItemId } from "./contracts.js";
 import { matchesGlob } from "./glob.js";
 import { CLEARANCE_GLOBS } from "./never-paths.js";
+import { foldPath, matchesStrictRule } from "./rule-match.js";
 
 export const TIERS = ["low", "medium", "high"] as const satisfies readonly RiskTier[];
 
@@ -31,9 +32,16 @@ export interface ScanSuppression {
   marker: string;
 }
 
+/** A changed file whose new content the diff can't show (#153). */
+export interface HiddenContent {
+  path: string;
+  why: "binary" | "submodule";
+}
+
 /**
  * Files that configure the gate itself rather than the app (#112, #114, ADR 0015): the factory config, data
- * clearance, the usage log (#132), the scanners' own config and ignore files, npm settings that `npm audit` reads, and workflows.
+ * clearance, the usage log (#132), the scanners' own config and ignore files, npm settings that `npm audit` reads,
+ * git's per-tree settings that change what a diff shows (#153), and workflows.
  * A change to any of them is high, whatever `risk.paths` says, because the PR's own config can't be trusted
  * to tier the PR that changes it. Built in, not configurable.
  */
@@ -45,11 +53,13 @@ export const GATE_CONFIG_PATHS = [
   "**/.gitleaksignore",
   "**/.semgrepignore",
   "**/.npmrc",
+  "**/.gitattributes",
+  "**/.gitmodules",
   ".github/workflows/**",
 ] as const;
 
-/** Comments that make SAST skip a line. Lines a change adds with one of these make it high. */
-export const SCAN_SUPPRESSION = /\b(nosemgrep|nosem)\b/;
+/** Comments that make SAST skip a line, in any letter case. Lines a change adds with one of these make it high. */
+export const SCAN_SUPPRESSION = /\b(nosemgrep|nosem)\b/i;
 
 export interface RiskInput {
   work_item: WorkItemId;
@@ -64,6 +74,8 @@ export interface RiskInput {
   security_sensitive_apis?: SecuritySensitiveUse[];
   /** Scanner suppression comments (`nosemgrep`, `nosem`) on lines this change adds (ADR 0015). */
   scan_suppressions?: ScanSuppression[];
+  /** Changed files whose content neither the reviewer nor these rules can see (#153). Makes the change high. */
+  hidden_content?: HiddenContent[];
   /** An LLM's suggested tier. Applied only if higher than the computed tier. */
   llm_suggestion?: { tier: RiskTier; reason: string };
 }
@@ -73,12 +85,12 @@ const maxTier = (a: RiskTier, b: RiskTier): RiskTier => (rank(a) >= rank(b) ? a 
 const bumpOnce = (t: RiskTier): RiskTier => TIERS[Math.min(rank(t) + 1, TIERS.length - 1)]!;
 const MIGRATION_DIR = /(^|\/)migrations\//;
 
-/** Tier for one path: any high rule wins, then any low rule, else medium. */
+/** Tier for one path: any high rule wins, then any low rule, else medium. High rules match loosely, low ones exactly (#152). */
 export function pathTier(
   path: string,
   rules: FactoryConfig["risk"]["paths"],
 ): { tier: RiskTier; glob?: string } {
-  const high = rules.high.find((g) => matchesGlob(path, g));
+  const high = rules.high.find((g) => matchesStrictRule(path, g));
   if (high) return { tier: "high", glob: high };
   const low = rules.low.find((g) => matchesGlob(path, g));
   if (low) return { tier: "low", glob: low };
@@ -110,7 +122,7 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
 
   let base: RiskTier = "low";
   // 0. Built-in: changes to the gate's own inputs are high whatever the config says (ADR 0015).
-  const gateConfig = input.files.map((f) => f.path).filter((p) => GATE_CONFIG_PATHS.some((g) => matchesGlob(p, g)));
+  const gateConfig = input.files.map((f) => f.path).filter((p) => GATE_CONFIG_PATHS.some((g) => matchesStrictRule(p, g)));
   if (gateConfig.length > 0) {
     base = "high";
     reasons.push({ kind: "gate-config", detail: "high: changes the gate's own config (built-in rule)", paths: [...new Set(gateConfig)] });
@@ -159,7 +171,7 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
     signals.push({ kind: "adds-dependency", detail: `adds ${deps.join(", ")}` });
   }
   const migrations = [
-    ...new Set([...(input.migrations ?? []), ...input.files.map((f) => f.path).filter((p) => MIGRATION_DIR.test(p))]),
+    ...new Set([...(input.migrations ?? []), ...input.files.map((f) => f.path).filter((p) => MIGRATION_DIR.test(foldPath(p)))]),
   ];
   if (bump.migration && migrations.length > 0) {
     signals.push({ kind: "contains-migration", detail: `${migrations.length} migration file(s)`, paths: migrations });
@@ -189,6 +201,17 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
       kind: "scan-suppression",
       detail: `high: adds ${[...new Set(suppressions.map((x) => x.marker))].join(", ")} (built-in rule)`,
       paths: [...new Set(suppressions.map((x) => x.path))],
+    });
+    tier = "high";
+  }
+
+  // Content nobody can read in the diff: it can't be called anything but high (#153, ADR 0015).
+  const hidden = input.hidden_content ?? [];
+  if (hidden.length > 0) {
+    reasons.push({
+      kind: "hidden-content",
+      detail: `high: the diff can't show the new content of ${hidden.length} file(s) (${[...new Set(hidden.map((h) => h.why))].join(", ")}; built-in rule)`,
+      paths: hidden.map((h) => h.path),
     });
     tier = "high";
   }

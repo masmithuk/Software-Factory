@@ -24,6 +24,8 @@ import {
   type ValidationResult,
   type WorkItemId,
 } from "./contracts.js";
+import { parseDiff } from "./diff-parse.js";
+import { nulFields } from "./pr-diff.js";
 import { groupKey, latestPrevention } from "./recurrence.js";
 
 export const FIXER_NAME = "fixer-lite";
@@ -306,16 +308,14 @@ export function parseFixerOutput(text: string, brief: FixBrief): ValidationResul
  */
 export async function gitChangedFiles(repoRoot: string, from: string, to: string): Promise<string[]> {
   for (const ref of [from, to]) if (!SHA.test(ref)) throw new Error(`not a commit SHA: ${ref}`);
-  const { stdout } = await promisify(execFile)("git", ["diff", "--name-only", "--no-renames", `${from}..${to}`], {
+  const { stdout } = await promisify(execFile)("git", ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", "--no-relative", `${from}..${to}`], {
     cwd: repoRoot,
-    encoding: "utf8",
+    encoding: "buffer",
   });
-  return sortedUnique(stdout.split("\n").map((l) => l.trim()).filter(Boolean));
+  return sortedUnique(nulFields(stdout));
 }
 
 // ---- incremental re-review ----
-
-const SECTION_HEADER = /^diff --git a\/(.+?) b\/(.+)$/m;
 
 /**
  * The diff for the next review: only the sections for `files`. Falls back to
@@ -324,13 +324,7 @@ const SECTION_HEADER = /^diff --git a\/(.+?) b\/(.+)$/m;
  */
 export function rereviewDiff(diff: string, files: readonly string[]): string {
   if (files.length === 0) return diff;
-  const start = diff.search(/^diff --git /m);
-  if (start < 0) return diff;
   const wanted = new Set(files);
-  const sections = diff.slice(start).split(/^(?=diff --git )/m);
-  const kept = sections.filter((s) => {
-    const m = SECTION_HEADER.exec(s);
-    return m !== null && (wanted.has(m[1]!) || wanted.has(m[2]!));
-  });
-  return kept.length ? kept.join("") : diff;
+  const kept = parseDiff(diff).filter((s) => wanted.has(s.old_path) || wanted.has(s.path));
+  return kept.length ? kept.map((s) => s.text).join("") : diff;
 }

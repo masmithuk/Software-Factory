@@ -8,7 +8,7 @@
 //   (owner review, design §6) by `computeRisk()`.
 // - The guard log, usage log and work-item state are runtime files. Committing them is always wrong.
 // Paths match at any depth, so an app in a subfolder (APP_DIR) is covered too.
-import { matchesGlob } from "./glob.js";
+import { matchesStrictRule } from "./rule-match.js";
 
 /** Clear data; human-only, in a PR of their own. */
 export const CLEARANCE_GLOBS = ["**/.factory/data-clearance.yml", "**/.synthetic"];
@@ -32,7 +32,7 @@ export interface NeverPathsResult {
 /** GitHub lists at most this many files for a PR. A list that long may be cut short. */
 export const MAX_PULL_FILES = 3000;
 
-const matchesAny = (path: string, globs: string[]): boolean => globs.some((g) => matchesGlob(path, g));
+const matchesAny = (path: string, globs: string[]): boolean => globs.some((g) => matchesStrictRule(path, g));
 
 export function checkNeverPaths(files: PullFile[]): NeverPathsResult {
   const touched = files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]);

@@ -14,6 +14,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # TEMPORARY (#165): why does the #147 pin check refuse a correctly pinned Git URL here? Remove before merge.
+      - name: DEBUG jq and the marketplace comparison
+        if: always()
+        run: |
+          command -v jq; jq --version
+          settings='{"source":"git","url":"https://github.com/masmithuk/software-factory.git","ref":"v0.2.0"}'
+          jq -n --argjson s "$settings" --arg repo masmithuk/software-factory --arg ref v0.2.0 '
+            ($repo | ascii_downcase) as $factory
+            | ($s.url | ascii_downcase | rtrimstr("/") | rtrimstr(".git")) as $u
+            | { factory: $factory, normalised_url: $u, wanted_ref: $ref, actual_ref: $s.ref, refs_equal: ($s.ref == $ref),
+                candidates: [("https://github.com/", "ssh://git@github.com/", "git@github.com:") | . + $factory | {text: ., equal: (. == $u)}] }'
+          echo "As the pin check writes it: what does \$url hold, and what does the comparison give?"
+          jq -nc --argjson s "$settings" --arg repo masmithuk/software-factory '
+            $s | [(.url | type) == "string" and (.url | ascii_downcase | rtrimstr("/") | rtrimstr(".git")) as $url | $url]'
+          jq -nc --argjson s "$settings" --arg factory masmithuk/software-factory '
+            $s | (.url | type) == "string" and (.url | ascii_downcase | rtrimstr("/") | rtrimstr(".git")) as $url
+              | any("https://github.com/", "ssh://git@github.com/", "git@github.com:"; . + $factory == $url)'
+          echo "The same, with the part after and in brackets:"
+          jq -nc --argjson s "$settings" --arg factory masmithuk/software-factory '
+            $s | (.url | type) == "string" and ((.url | ascii_downcase | rtrimstr("/") | rtrimstr(".git")) as $url
+              | any("https://github.com/", "ssh://git@github.com/", "git@github.com:"; . + $factory == $url))'
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc

@@ -89,8 +89,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
-          cache: npm
+          node-version-file: .nvmrc # no cache: this job holds a secret (#156)
       - run: npm ci
       - run: npm ci --prefix demo-app
       - name: Install Claude Code

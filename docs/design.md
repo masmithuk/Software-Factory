@@ -42,7 +42,7 @@ The factory ships as two plugins in one marketplace. Enterprise only ever **tigh
 |---|---|---|
 | Who | Personal projects, prototyping | Organisations, client work |
 | Billing | Individual Claude subscription (Pro) | Enterprise plan / org API budget |
-| Where agents run | Locally in Claude Code; in CI only when a PR is labelled `factory:review` | Fully in CI |
+| Where agents run | Locally in Claude Code; in CI only for high-tier PRs, or when a PR is labelled `factory:review` | Fully in CI |
 | Reviewers | One reviewer subagent per change; high risk escalated to a human after it has checked | Full reviewer fan-out by risk tier (functional, rules, knowledge, cross-repo, cross-PR, security, E2E/a11y) |
 | Rules & knowledge | Repo `knowledge/` + CLAUDE.md | Org rules and org knowledge source (read-only), which override repo rules |
 | Hooks | Core guards (live data, secrets, protected paths, git safety) | Core + org policy hooks, stricter path protection |

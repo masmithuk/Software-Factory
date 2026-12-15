@@ -1,4 +1,4 @@
-// Label-triggered CI review (#20). Design §3 (Lite: agents in CI only on `factory:review`), §5 step 6, §11.
+// CI review (#20). Design §3 (Lite: agents in CI only for high-tier PRs (#148) or on `factory:review`), §5 step 6, §11.
 // Pure helpers behind `bin/review.ts`: turn a PR into the author-blind reviewer prompt, and turn the
 // reviewer's reply into a findings summary for the PR. Spends no tokens and changes no work-item state;
 // the workflow calls the model, and the gate in state.ts still owns what happens next.

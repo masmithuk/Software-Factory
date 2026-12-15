@@ -1,6 +1,6 @@
 # Getting started: set up the factory in your repo
 
-This takes about an hour. At the end, every pull request (PR) in your repo is checked by the factory, Claude Code sessions run with the safety hooks on, and you can ask for an agent review with a label.
+This takes about an hour. At the end, every pull request (PR) in your repo is checked by the factory, Claude Code sessions run with the safety hooks on, high-risk PRs get an agent review, and you can ask for one on any other PR with a label.
 
 Do the steps in order, yourself, in a terminal. An agent can't do some of them: the factory stops agents changing these files.
 
@@ -119,25 +119,18 @@ cp .factory/config.yml apps/web/.factory/config.yml
 
 Open `.factory/config.yml`. Look at `checks.run` and make each command work for your app. An enabled check whose tool is missing is an **error**, not a pass, so CI stays red until it's fixed or turned off.
 
-**First, make your tools skip `.factory-tool/`.** In CI the factory is downloaded into a folder of that name in your repo root. If your app is in the root too, ESLint and Vitest would check the factory's code as well as yours, and can fail because of it. The lines below already skip it. If you use another tool, set it up to ignore that folder. (TypeScript skips it by itself, and an app in a subfolder isn't affected.)
-
-```yaml
-    lint:       { enabled: true, format: eslint, command: "npx --no-install eslint . --ignore-pattern '.factory-tool/**' --format json" }
-    unit-tests: { enabled: true, format: vitest, command: "npx --no-install vitest run --exclude '.factory-tool/**' --reporter=json" }
-```
-
-Other usual changes:
+Usual changes:
 
 | If your app… | Change |
 |---|---|
 | has no ESLint | Set `enabled: false` on `lint`. It then shows as `skipped` |
-| uses Vitest 5 | Use this `unit-tests` line instead of the one above. Vitest 5 writes its report to a file instead of printing it, so the default command finds nothing to read |
-| uses Jest or another test runner | Set `format: exit-code` and `command: "npm test"`, and make it ignore `.factory-tool/` |
+| uses Vitest 5 | Use the `unit-tests` line below. Vitest 5 writes its report to a file instead of printing it, so the default command finds nothing to read |
+| uses Jest or another test runner | Set `format: exit-code` and `command: "npm test"` |
 | is a Next.js app | Use the `types` line below, so the route types exist first |
 
 ```yaml
     types:      { enabled: true, format: tsc, command: "npx --no-install next typegen && npx --no-install tsc --noEmit --pretty false" }
-    unit-tests: { enabled: true, format: vitest, command: "rm -f .vitest/report.json; npx --no-install vitest run --exclude '.factory-tool/**' --reporter=json --outputFile=.vitest/report.json >/dev/null; s=$?; cat .vitest/report.json; exit $s" }
+    unit-tests: { enabled: true, format: vitest, command: "rm -f .vitest/report.json; npx --no-install vitest run --reporter=json --outputFile=.vitest/report.json >/dev/null; s=$?; cat .vitest/report.json; exit $s" }
 ```
 
 With that `unit-tests` line, also add `.vitest/` to `.gitignore`.
@@ -254,7 +247,7 @@ If the last command says no checks are reported, wait a few seconds and run it a
 |---|---|
 | `gate-inputs`, `trusted-scans`, `app-checks` | pass |
 | `deterministic-checks` | pass. This is the one that counts. Its summary page lists each check's result |
-| `agent-review` | skipped, because you haven't asked for a review |
+| `agent-review` | skipped, because this PR isn't high tier and you haven't asked for a review |
 
 **If one is red,** look it up in [common errors](operations.md#common-errors-and-fixes).
 
@@ -286,7 +279,7 @@ Go to **Settings → Rules → Rulesets → New ruleset → New branch ruleset**
 | Require status checks to pass | ✔ Add `deterministic-checks`, with **GitHub Actions** as its source |
 | Block force pushes | ✔ |
 
-Require only `deterministic-checks`. Don't require `agent-review`, which is skipped unless you ask for it.
+Require only `deterministic-checks`. Don't require `agent-review`: it is skipped on most PRs, and GitHub counts a skipped check as passed, so requiring it proves nothing.
 
 Or create the same ruleset from the terminal:
 

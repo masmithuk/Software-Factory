@@ -9,10 +9,15 @@
 #   deterministic-checks  The verdict. Runs no PR code: takes the scans only from trusted-scans (checked against
 #                         that job's own output) and the rest from app-checks, then applies the base config.
 #
-# Only when someone adds the `factory:review` label:
+# They run for every event, labels included, so no label can leave the required check skipped (#155).
+# Each job keeps the PR in pr/ and the factory in .factory-tool/, side by side: the factory is never built inside
+# the PR's files (#151). Only app-checks uses a dependency cache; the trusted jobs restore none (#156).
+#
+# Uses tokens, once the checks are green:
 #   review  One reviewer agent reviews the PR diff against the tier checklist (tier and cost cap from the base
-#           branch's config), posts its findings as a PR comment, then the label is removed, so each label =
-#           one review (tokens are spent only on request). Re-add it to review again.
+#           branch's config) and posts its findings as a PR comment. High-tier PRs are reviewed on every push,
+#           without a label (#148). Any other PR is reviewed when someone adds the `factory:review` label, which is
+#           then removed, so each label = one review. Re-add it to review again.
 #
 # Setup:
 #   1. Copy this file to .github/workflows/factory.yml and set the `# per-repo` lines below.
@@ -39,7 +44,8 @@ defaults:
     shell: bash # -eo pipefail, so a failed step in a pipe fails the step
 
 concurrency:
-  group: factory-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && 'review' || 'checks' }}
+  # Other labels get a group of their own, so adding one never cancels the checks or a review.
+  group: factory-${{ github.event.pull_request.number }}-${{ github.event.action != 'labeled' && 'checks' || github.event.label.name == 'factory:review' && 'review' || 'label' }}
   cancel-in-progress: true
 
 env:
@@ -62,8 +68,6 @@ jobs:
   # running in another job can't swap the config the gate uses (ADR 0015).
   gate-inputs:
     name: gate-inputs
-    # Adding any other label doesn't re-run checks.
-    if: github.event.action != 'labeled' || github.event.label.name == 'factory:review'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -82,6 +86,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
           sparse-checkout: |
             /.claude/settings.json
           sparse-checkout-cone-mode: false
@@ -199,7 +204,7 @@ jobs:
           FACTORY_SHA: ${{ steps.pin.outputs.factory-sha }}
         run: |
           node "$FACTORY_DIR/orchestrator/dist/src/bin/marketplace-pin.js" --repo "$FACTORY_REPO" --ref "$FACTORY_REF" \
-            --sha "$FACTORY_SHA" "$GITHUB_WORKSPACE"
+            --sha "$FACTORY_SHA" "$GITHUB_WORKSPACE/pr"
 
       # Which ticket this PR is for: only the link the factory recorded on the PR, never its description, branch or
       # author (#163, ADR 0018). Worked out once, here, and every job uses it. With no link, or one that can't be
@@ -225,6 +230,8 @@ jobs:
             else "::notice::This PR is not linked to a ticket, so it counts under its own number. Link it with the Factory link workflow." end' "$RUNNER_TEMP/item.json"
 
   # Never runs the PR's code: no install, no tests, no build. Only factory code and verified scanners.
+  # The PR and the factory are sibling folders. npm looks in the folders above it for a project to belong to, so a
+  # factory inside the PR checkout could be built as part of the PR (#151).
   scan:
     name: trusted-scans
     needs: gate-inputs
@@ -232,10 +239,13 @@ jobs:
     timeout-minutes: 30
     outputs:
       results-sha256: ${{ steps.results.outputs.sha256 }}
+      tier: ${{ steps.tier.outputs.tier }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          fetch-depth: 0 # the risk tier needs the diff from the base branch
           persist-credentials: false
 
       # The gate (checks stage, risk tiering, review prompt and parser) always comes from a separate
@@ -251,9 +261,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: .factory-tool/package-lock.json
+          node-version: 22 # no cache: this job can't vouch for what another job of the PR saved (#156)
 
       - name: Build the orchestrator
         working-directory: .factory-tool
@@ -291,7 +299,7 @@ jobs:
           item="${WORK_ITEM:-#$PR_NUMBER}"
           # The verdict job judges these results; here only record them and their hash.
           node "$bin/checks.js" --part trusted --work-item "$item" --revision "$HEAD_SHA" \
-            --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/trusted.json" || true
+            --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/pr/$APP_DIR" > "$RUNNER_TEMP/trusted.json" || true
           cat "$RUNNER_TEMP/trusted.json"
           echo "sha256=$(sha256sum < "$RUNNER_TEMP/trusted.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
@@ -300,6 +308,29 @@ jobs:
           name: trusted-check-results
           path: ${{ runner.temp }}/trusted.json
           if-no-files-found: error
+
+      # Decides whether agent-review runs without a label (#148): worked out here, by the base branch's rules, because
+      # no PR code runs in this job. No model call. A tier that can't be worked out fails the job, and so the verdict.
+      - name: Work out the risk tier
+        id: tier
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          WORK_ITEM: ${{ needs.gate-inputs.outputs.work-item }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          node "$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin/review.js" prompt \
+            --base "origin/$BASE_REF" --work-item "${WORK_ITEM:-#$PR_NUMBER}" \
+            --out "$RUNNER_TEMP/tier" --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE/pr" > "$RUNNER_TEMP/tier.json"
+          cat "$RUNNER_TEMP/tier.json"
+          tier=$(jq -r .tier "$RUNNER_TEMP/tier.json")
+          case "$tier" in
+            low | medium | high) echo "tier=$tier" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Could not work out this PR's risk tier."; exit 1 ;;
+          esac
+          if [ "$tier" = high ] && [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "::warning::This PR is high tier, but it comes from a fork, so no agent can review it. A person must."
+          fi
 
   # Runs the PR's own code (npm ci and its lifecycle scripts, tests, build). Nothing this job reports is
   # trusted for anything but its own kinds of check, and it holds no secrets (ADR 0015).
@@ -314,6 +345,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
           persist-credentials: false
 
       - name: Get the factory
@@ -329,7 +361,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: |
-            ${{ env.APP_DIR }}/package-lock.json
+            pr/${{ env.APP_DIR }}/package-lock.json
             .factory-tool/package-lock.json
 
       - name: Build the orchestrator
@@ -345,7 +377,7 @@ jobs:
           printf '%s' "$REPO_CONFIG" | base64 -d > "$RUNNER_TEMP/repo-config.yml"
 
       - name: Install app dependencies
-        working-directory: ${{ env.APP_DIR }}
+        working-directory: pr/${{ env.APP_DIR }}
         run: npm ci
 
       - name: Run the app's checks
@@ -357,7 +389,7 @@ jobs:
           bin="$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin"
           item="${WORK_ITEM:-#$PR_NUMBER}"
           node "$bin/checks.js" --part untrusted --work-item "$item" --revision "$HEAD_SHA" \
-            --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/$APP_DIR" > "$RUNNER_TEMP/untrusted.json" || true
+            --config "$RUNNER_TEMP/base-config.yml" "$GITHUB_WORKSPACE/pr/$APP_DIR" > "$RUNNER_TEMP/untrusted.json" || true
           cat "$RUNNER_TEMP/untrusted.json"
 
       - uses: actions/upload-artifact@v4
@@ -367,14 +399,13 @@ jobs:
           path: ${{ runner.temp }}/untrusted.json
           if-no-files-found: ignore
 
-  # The required status check. Runs no PR code and always runs (a skipped required check would count
-  # as passed), so missing or unverified inputs fail here.
+  # The required status check. Runs no PR code and always runs, whatever the event, its label or the other jobs did,
+  # and even if the run is cancelled: a skipped required check would count as passed (#155). So missing or
+  # unverified inputs fail here.
   checks:
     name: deterministic-checks
     needs: [gate-inputs, scan, app-checks]
-    if: >-
-      !cancelled() &&
-      (github.event.action != 'labeled' || github.event.label.name == 'factory:review')
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -391,9 +422,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: .factory-tool/package-lock.json
+          node-version: 22 # no cache: this job can't vouch for what another job of the PR saved (#156)
 
       - name: Build the orchestrator
         working-directory: .factory-tool
@@ -491,12 +520,13 @@ jobs:
 
   review:
     name: agent-review
-    needs: [gate-inputs, checks]
-    # Only on the label, and only for branches in this repo (fork PRs get no secrets).
+    needs: [gate-inputs, scan, checks]
+    # High-tier PRs on every push (#148); any PR on the label. Only once the checks are green, and only for branches
+    # in this repo (fork PRs get no secrets).
     if: >-
-      github.event.action == 'labeled' &&
-      github.event.label.name == 'factory:review' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action != 'labeled' && needs.scan.outputs.tier == 'high') ||
+      (github.event.action == 'labeled' && github.event.label.name == 'factory:review'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -507,6 +537,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
           fetch-depth: 0
           persist-credentials: false
 
@@ -581,7 +612,7 @@ jobs:
           FACTORY_SHA: ${{ steps.pin.outputs.factory-sha }}
         run: |
           node "$FACTORY_DIR/orchestrator/dist/src/bin/marketplace-pin.js" --repo "$FACTORY_REPO" --ref "$FACTORY_REF" \
-            --sha "$FACTORY_SHA" "$GITHUB_WORKSPACE"
+            --sha "$FACTORY_SHA" "$GITHUB_WORKSPACE/pr"
 
       # The factory's link and the PR's description disagree, or the link can't be trusted: escalate, and act on
       # neither ticket. "Post the review" puts this on the PR (#163).
@@ -591,7 +622,7 @@ jobs:
         run: |
           if [ -n "$PROBLEM" ]; then
             mkdir -p "$REVIEW_DIR"
-            printf '## Factory review: not run\n\nThe factory cannot tell which ticket this PR is for: %s.\n\nNo ticket was charged or changed. A person needs to correct the description or the link, then re-add the label.\n' \
+            printf '## Factory review: not run\n\nThe factory cannot tell which ticket this PR is for: %s.\n\nNo ticket was charged or changed. A person needs to correct the description or the link, then add the `factory:review` label.\n' \
               "$PROBLEM" > "$REVIEW_DIR/summary.md"
             echo "::error::$PROBLEM"
             exit 1
@@ -613,7 +644,7 @@ jobs:
         run: |
           node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" prompt \
             --base "origin/$BASE_REF" --work-item "$WORK_ITEM" \
-            --out "$REVIEW_DIR" --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE" | tee "$REVIEW_DIR.risk.json"
+            --out "$REVIEW_DIR" --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE/pr" | tee "$REVIEW_DIR.risk.json"
           bytes=$(wc -c < "$REVIEW_DIR/prompt.md")
           if [ "$bytes" -gt "$MAX_PROMPT_BYTES" ]; then
             printf '## Factory review: not run\n\nThe diff is too large to review (%s bytes > %s). Split the PR.\n' \
@@ -666,7 +697,7 @@ jobs:
           CLAUDE_CODE_MAX_RETRIES: "1"
         run: |
           if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
-            echo "::error::Add the CLAUDE_CODE_OAUTH_TOKEN repo secret (claude setup-token) to use factory:review."
+            echo "::error::Add the CLAUDE_CODE_OAUTH_TOKEN repo secret (claude setup-token) so the agent can review this PR."
             exit 1
           fi
           npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
@@ -674,6 +705,7 @@ jobs:
           # Read-only reviewer. Project settings, hooks and MCP servers from the PR are not loaded, and it
           # can't read process or runner files outside the checkout.
           # `pause.js run` retries a busy API up to three times, and exits 75 if the run stopped on a limit (#138).
+          cd "$GITHUB_WORKSPACE/pr" # the reviewer reads the PR's files; everything above ran outside them
           pause="$FACTORY_DIR/orchestrator/dist/src/bin/pause.js"
           retry=()
           if [ -f "$pause" ]; then retry=(node "$pause" run --limit-out "$REVIEW_DIR/limit.json" --); fi
@@ -724,7 +756,7 @@ jobs:
           node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" record \
             --brief "$REVIEW_DIR/brief.json" --findings "$REVIEW_DIR/findings.json" \
             --store issue --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" \
-            --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE" > "$REVIEW_DIR/record.json"
+            --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE/pr" > "$REVIEW_DIR/record.json"
           code=$?
           set -e
           cat "$REVIEW_DIR/record.json"
@@ -777,7 +809,7 @@ jobs:
           if [ "${PAUSED:-}" != 1 ] || [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
             gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$REVIEW_DIR/summary.md"
           fi
-          # One label = one review: remove it so the next review is an explicit request.
+          # One label = one review: remove it, if there is one, so the next review asked for is an explicit request.
           gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$REVIEW_LABEL" || true
 
       - uses: actions/upload-artifact@v4

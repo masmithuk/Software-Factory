@@ -10,7 +10,7 @@ The factory is at v1. The [design](../design.md) describes a fully automatic loo
 |---|---|
 | Safety hooks in your Claude Code sessions | Automatic |
 | Checks on every PR | Automatic |
-| Agent review | When you add the `factory:review` label |
+| Agent review | Automatic for high-tier PRs. For any other PR, when you add the `factory:review` label |
 | Waiting when tokens run out, then carrying on with the review | Automatic. See [When tokens run out](operations.md#when-tokens-run-out) |
 | Planning and building | You ask Claude, in a normal session |
 | Fixing what the review finds | You ask Claude, or do it yourself |
@@ -26,7 +26,7 @@ flowchart LR
     PR --> C[4. Checks<br/>automatic, free]
     C -- red --> F[Fix and push]
     F --> C
-    C -- green --> R[5. Agent review<br/>factory:review label]
+    C -- green --> R[5. Agent review<br/>automatic if high tier,<br/>else factory:review label]
     R -- blocking findings --> F
     R -- clean --> M([6. You read it<br/>and merge])
 ```
@@ -113,15 +113,17 @@ Check the **Provenance** table before you move on. The **named owner** is a pers
 | `error` | The check couldn't run or its output made no sense. This counts as red too |
 | `skipped` | Turned off in your config. Allowed, but it means nobody checked |
 
-## 5. Ask for an agent review
+## 5. Get an agent review
 
-Wait for green, then:
+**High-tier PRs** are reviewed by themselves, after every push, once the checks are green. You don't need a label.
+
+**For any other PR,** wait for green, then:
 
 ```sh
 gh pr edit 57 --add-label "factory:review"
 ```
 
-One label is one review, and each review uses tokens. The reviewer posts a comment with the risk tier and a table of findings. Fix anything **blocking**, push, and add the label again. The reviewer only reads code; it never changes yours.
+One label is one review. Every review uses tokens, automatic or not. The reviewer posts a comment with the risk tier and a table of findings. Fix anything **blocking**, and push. If the PR isn't high tier, add the label again. The reviewer only reads code; it never changes yours.
 
 `agent-review` goes red if there are blocking findings, or if the review didn't finish. Treat an unfinished review as no review.
 

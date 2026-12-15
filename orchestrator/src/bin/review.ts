@@ -1,4 +1,4 @@
-// Label-triggered CI review (#20): the deterministic halves around one reviewer run.
+// CI review (#20), automatic for high-tier PRs (#148) or on the `factory:review` label: the deterministic halves around one reviewer run.
 //   review prompt --base <ref> --work-item '#n' --out <dir> [--config <f>] [repoRoot]
 //     Computes the risk tier from `git diff <base>...HEAD` and the repo's .factory/config.yml, then writes
 //     <dir>/prompt.md (author-blind reviewer prompt), <dir>/system.md (reviewer agent instructions) and

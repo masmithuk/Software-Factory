@@ -1,6 +1,7 @@
 // CI review (#20), automatic for high-tier PRs (#148) or on the `factory:review` label: the deterministic halves around one reviewer run.
 //   review prompt --base <ref> --work-item '#n' --out <dir> [--config <f>] [repoRoot]
-//     Computes the risk tier from `git diff <base>...HEAD` and the repo's .factory/config.yml, then writes
+//     Computes the risk tier from what git says changed since the base commit (src/pr-diff.ts; nothing in the PR
+//     can change that, #152, #153) and the repo's .factory/config.yml, then writes
 //     <dir>/prompt.md (author-blind reviewer prompt), <dir>/system.md (reviewer agent instructions) and
 //     <dir>/brief.json. Prints the risk result JSON. For a PR, the work item comes from `pr-link show` (#163).
 //   review parse --brief <dir>/brief.json --reply <reply.json> [--markdown <out.md>]
@@ -17,7 +18,6 @@
 // Exit 0: no blocking findings (record: recorded or skipped). Exit 1: blocking findings (record: the gate
 // rejected the review). Exit 2: bad usage, or a reply or stored state that can't be trusted (fails closed).
 // Spends no tokens. Only `record` changes work-item state, and only through the orchestrator's gate.
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,6 +31,7 @@ import {
 } from "../ci-review.js";
 import { loadConfig, loadConfigFile, type FactoryConfig } from "../config.js";
 import type { RiskResult, RiskTier, WorkItemId } from "../contracts.js";
+import { fileAt, readPrDiff } from "../pr-diff.js";
 import { refuseFileStoreInCi, selectStateStore } from "../issue-state.js";
 import { STATE_DIR } from "../store.js";
 import type { ReviewBrief } from "../review.js";
@@ -51,18 +52,6 @@ class UsageError extends Error {}
 const configFor = (values: Record<string, string | undefined>, root: string): Promise<FactoryConfig> =>
   values.config ? loadConfigFile(resolve(values.config)) : loadConfig(root);
 
-function git(root: string, args: string[]): string {
-  return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-}
-
-function gitShow(root: string, spec: string): string | undefined {
-  try {
-    return execFileSync("git", ["show", spec], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return undefined;
-  }
-}
-
 function workItemArg(values: Record<string, string | undefined>): WorkItemId {
   if (!/^#[0-9]+$/.test(values["work-item"] ?? "")) throw new UsageError("--work-item must look like #20");
   return values["work-item"] as WorkItemId;
@@ -73,20 +62,15 @@ async function prompt(values: Record<string, string | undefined>, root: string):
   if (!base || !out) throw new UsageError("prompt needs --base and --out");
   const workItem = workItemArg(values);
 
-  const range = `${base}...HEAD`;
-  const diff = git(root, ["diff", "--no-color", range]);
-  const numstat = git(root, ["diff", "--numstat", "--no-color", range]);
-  const mergeBase = git(root, ["merge-base", base, "HEAD"]).trim();
-  const manifests = numstat
-    .split("\n")
-    .map((l) => l.split("\t")[2])
-    .filter((p): p is string => !!p && /(^|\/)package\.json$/.test(p));
-  const added = manifests.flatMap((p) => addedDependencies(gitShow(root, `${mergeBase}:${p}`), gitShow(root, `HEAD:${p}`)));
+  const change = readPrDiff(root, base);
+  const added = change.files
+    .map((f) => f.path)
+    .filter((p) => /(^|\/)package\.json$/i.test(p))
+    .flatMap((p) => addedDependencies(fileAt(root, change.merge_base, p), fileAt(root, change.head, p)));
 
   const prepared = prepareCiReview({
     work_item: workItem,
-    diff,
-    numstat,
+    change,
     added_dependencies: added,
     config: await configFor(values, root),
     readChecklist: (f) => readFileSync(join(PLUGIN, "skills/review/checklists", f), "utf8"),

@@ -127,7 +127,7 @@ export interface CheckResults {
 export type RiskReasonKind =
   | "path-rule" | "unknown-path-default" | "large-change" | "multiple-high-risk-paths"
   | "adds-dependency" | "contains-migration" | "security-sensitive-api" | "llm-raise"
-  | "gate-config" | "scan-suppression";
+  | "gate-config" | "scan-suppression" | "hidden-content";
 
 export interface RiskReason {
   kind: RiskReasonKind;

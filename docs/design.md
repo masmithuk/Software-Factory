@@ -102,6 +102,8 @@ Three tiers: **low**, **medium**, **high**. Computed deterministically.
 Inputs (configured per repo in `.factory/config.yml`):
 - **Path rules**, e.g. `docs/**` → low; `auth/**`, `infra/**`, `**/migrations/**` → high.
 - **Signals that bump up a tier:** PR > ~400 changed lines (lines in tests and fixtures, `risk.bump.size_exclude`, don't count; the risk result lists total and counted lines; path rules still apply to excluded files); touches ≥2 high-risk paths; adds a dependency; contains a migration; uses security-sensitive APIs.
+- **Always high, whatever the config says:** changes to the gate's own config, added scanner suppressions, and files whose new content the diff can't show, such as images and submodules (ADR 0015).
+- **Renames count as both paths.** High rules ignore letter case and Unicode form; low rules match exactly.
 - **Unknown paths default to medium.**
 - An LLM may **suggest raising** a tier. It may never lower one.
 

@@ -18,7 +18,7 @@ export function globToRegExp(glob: string): RegExp {
       re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     }
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, "s"); // `s`: a file name may contain a newline
 }
 
 /** `dir/**` also matches `dir` itself, so deleting or replacing the whole folder is caught. */

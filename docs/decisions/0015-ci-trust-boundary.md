@@ -1,6 +1,6 @@
 # 0015. CI trust boundary: the PR under test is data, never part of the gate
 
-Date: 2026-12-14 · Status: Accepted (work item and records updated by #157, #163, ADR 0018; separate folders, caches, labels and automatic review added by #151, #155, #156, #148)
+Date: 2026-12-14 · Status: Accepted (work item and records updated by #157, #163, ADR 0018; separate folders, caches, labels and automatic review added by #151, #155, #156, #148; how the diff is read added by #152, #153, #154)
 
 ## Context
 The re-review of #99–#104 for #57 found four ways a PR could still shape the gate that judges it:
@@ -58,9 +58,22 @@ head. The PR head is only ever the thing under test.
   passes it on as a job output. Once the checks are green, `agent-review` runs on every push to a `high` PR, with no
   label. `factory:review` still asks for one review at any tier. A tier that can't be worked out fails the job, and
   so the verdict. Forks get no secrets, so a high PR from a fork gets a warning that a person must review it.
+- **What changed** (#152, #153, #154): `orchestrator/src/pr-diff.ts` is the only code that asks git what a PR changes.
+  The tier, the dependency check, the suppression check and the reviewer's prompt all use its answer.
+  - *Compared commits*: HEAD and its merge base with the base branch, by commit id. A branch wins over a tag of the same name.
+  - *Paths* come from git's NUL-separated output, never shortened or quoted. A rename counts as its old path and its new
+    one. A path that isn't valid UTF-8 fails the job.
+  - *Content*: attributes are read from an empty tree (git 2.41 or later), and submodule and `diff.*` settings are
+    overridden, so nothing in the PR decides what the diff shows. A changed file whose new content still can't be shown
+    (binary, or a submodule) is `high` (reason `hidden-content`) and named in the reviewer's prompt.
+  - *Parsing*: `diff-parse.ts` uses each hunk's line counts, so text in a file is never taken for a diff header. A diff
+    that doesn't add up, or doesn't cover the same files as git's list, fails the job.
+  - *Matching*: rules that make a change stricter (`risk.paths.high`, the built-in list, never-paths) ignore letter case,
+    Unicode form and invisible characters. Rules that make it laxer (`low`, `size_exclude`) match exactly.
 - **Built-in high risk**: a change to `**/.factory/config.yml`, `**/.factory/data-clearance.yml`,
-  `**/.factory/usage.jsonl`, `**/.gitleaks.toml`, `**/.gitleaksignore`, `**/.semgrepignore`, `**/.npmrc` or `.github/workflows/**`,
-  or an added `nosemgrep` / `nosem` comment, is `high` whatever `risk.paths` says (reasons
+  `**/.factory/usage.jsonl`, `**/.gitleaks.toml`, `**/.gitleaksignore`, `**/.semgrepignore`, `**/.npmrc`,
+  `**/.gitattributes`, `**/.gitmodules` or `.github/workflows/**`,
+  or an added `nosemgrep` / `nosem` comment (any letter case), is `high` whatever `risk.paths` says (reasons
   `gate-config`, `scan-suppression`). The PR's own config can't be trusted to tier the PR that changes it.
 
 ## Consequences
@@ -76,10 +89,13 @@ reply is lost (killed, timed out) is recorded as `usage_unknown` with 0 tokens, 
 The work item used to come from `Closes #n` in the PR body, so whoever could edit the body could choose it. It now
 comes from the link the factory recorded on the PR (#163, ADR 0018). `factory-resolve.yml` keeps `STATE_STORE: file`; it runs on issue events
 from the default branch, never on a PR head.
+A PR that adds or changes an image or other binary file is now high, so it costs a review and needs the owner. A moved file
+counts its lines twice, as removed and added, and the reviewer sees it in full.
 Trusted jobs install without a cache, and every label costs one more run of the checks: runner minutes, no model calls.
 Each push to a high PR now costs one review, within the same per-ticket cap and monthly budget. `agent-review` is
 still not a required check, so a person must look at its result: GitHub won't stop a merge when it is red or missing.
-Tests: `orchestrator/test/ci-isolation.test.ts` builds a factory with the real npm next to hostile PR roots and
+Tests: `orchestrator/test/pr-diff-trust.test.ts` runs the compiled `review.js prompt` on real git repos;
+`orchestrator/test/ci-isolation.test.ts` builds a factory with the real npm next to hostile PR roots and
 evaluates every job's condition for every event; `orchestrator/test/ci-trusted-records.test.ts` runs the real review job against a fake comment API;
 `orchestrator/test/ci-trust-boundary.test.ts` runs the workflow's real step scripts in a small
 Actions emulator (`actions-emulator.ts`) with each attack as a `postinstall`, and the real gitleaks

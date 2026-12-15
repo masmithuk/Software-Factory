@@ -52,6 +52,12 @@ describe("checkNeverPaths", () => {
     }
   });
 
+  it("catches a never-path spelled with other letter case or an invisible character (#152)", () => {
+    for (const path of [".Factory/State/x.json", ".factory\u200b/state/x.json", ".factory/state/line\nbreak.json"]) {
+      expect(checkNeverPaths([f(path, "added")]).ok, JSON.stringify(path)).toBe(false);
+    }
+  });
+
   it("does not match look-alikes", () => {
     expect(checkNeverPaths([f("src/a.ts"), f("docs/data-clearance.yml.md"), f("x/.synthetic.bak"), f(".factory/stateful.yml")]).ok).toBe(true);
   });

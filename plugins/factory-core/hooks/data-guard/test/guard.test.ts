@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { MAX_SCAN_BYTES, handle, writeLog, type HookInput } from "../src/guard.js";
-import { DEFAULT_REFS, parseClearance, globToRegExp, type GitShow } from "../src/exclusions.js";
+import { CLEARANCE_FILE, parseClearance, globToRegExp, type GitShow } from "../src/exclusions.js";
 
 const samples = JSON.parse(
   readFileSync(new URL("./fixtures/synthetic/samples.json", import.meta.url), "utf8"),
@@ -17,8 +17,8 @@ const cliPath = new URL("../dist/bin/data-guard.js", import.meta.url).pathname;
 let root: string;
 const noGit: GitShow = () => null;
 // The `fixtures/synthetic` marker is merged on the default branch; nothing else is (#89).
-const syntheticOnMain: GitShow = (_r, ref, path) =>
-  ref === DEFAULT_REFS[0] && path === "fixtures/synthetic/.synthetic" ? "" : null;
+const syntheticOnMain: GitShow = (_r, path) =>
+  path === "fixtures/synthetic/.synthetic" ? "" : null;
 const put = (rel: string, content: string): string => {
   const abs = join(root, rel);
   mkdirSync(dirname(abs), { recursive: true });
@@ -250,7 +250,7 @@ describe("PostToolUse treats output it cannot fully scan as real (#93)", () => {
 describe("fixture exclusions", () => {
   it("skips files under a folder whose .synthetic marker is on the default branch", () => {
     put("fixtures/synthetic/.synthetic", "");
-    const merged: GitShow = (_r, ref, path) => (ref === DEFAULT_REFS[0] && path === "fixtures/synthetic/.synthetic" ? "" : null);
+    const merged: GitShow = (_r, path) => (path === "fixtures/synthetic/.synthetic" ? "" : null);
     const file = put("fixtures/synthetic/people/users.txt", LIVE);
     expect(handle(pre("Read", { file_path: file }), { root, gitShow: merged })).toEqual({});
     expect(handle(pre("Write", { file_path: file, content: LIVE }), { root, gitShow: merged })).toEqual({});
@@ -300,7 +300,7 @@ describe("clearance file", () => {
   });
 
   it("clears paths listed on the default branch", () => {
-    const show: GitShow = (_r, ref) => (ref === DEFAULT_REFS[0] ? clearance : null);
+    const show: GitShow = (_r, path) => (path === CLEARANCE_FILE ? clearance : null);
     const file = put("seed/users.csv", LIVE);
     expect(handle(pre("Read", { file_path: file }), { root, gitShow: show })).toEqual({});
   });

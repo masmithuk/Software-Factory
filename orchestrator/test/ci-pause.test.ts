@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { stringify as toYaml } from "yaml";
 import { DEFAULT_CHECKS } from "../src/checks.js";
 import { parseStateComment } from "../src/issue-state.js";
+import { renderLinkComment } from "../src/pr-link.js";
 import { isUsageComment, parseUsageComment, renderUsageComment } from "../src/usage-store.js";
 import { buildFactory, cleanup, gitRepo, loadWorkflow, runWorkflow, stub, type RunResult } from "./actions-emulator.js";
 
@@ -33,6 +34,12 @@ const good = JSON.stringify({
 const usage = (input: number, issue = 113) => renderUsageComment({
   timestamp: now, work_item: `#${issue}`, stage: "review", task: "review", model: "sonnet", tokens: { input, output: 0 }, outcome: "ok",
 });
+
+/** PR #200, linked to #113 by the factory (ADR 0018). */
+const LINKED = {
+  _issues: { 200: { body: "Closes #113", pull_request: {} } },
+  200: [{ id: 9000, body: renderLinkComment({ v: 1, pr: 200, work_item: "#113", by: "synthetic-maintainer", at: "2026-12-15T09:00:00.000Z" }), user: BOT }],
+};
 
 interface Comment { id: number; body: string; user: { login: string } }
 interface Extra { labels: Record<string, string[]>; issues: { number: number; body: string }[]; reran: number[] }
@@ -74,7 +81,7 @@ describe.skipIf(!canEmulate)("running out of tokens in CI", { timeout: 60_000 },
     cleanup(factory, tools, dirname(db), head);
   });
   beforeEach(() => {
-    writeFileSync(db, "{}");
+    writeFileSync(db, JSON.stringify(LINKED));
     rmSync(`${db}.issues`, { force: true });
     writeFileSync(calls, "");
   });
@@ -154,7 +161,7 @@ describe.skipIf(!canEmulate)("running out of tokens in CI", { timeout: 60_000 },
   });
 
   it("the monthly budget pauses before any model call; other tickets' spend counts", () => {
-    writeFileSync(db, JSON.stringify({ 50: [{ id: 1, body: usage(1_000, 50), user: BOT }, { id: 2, body: usage(9_000, 50), user: { login: "synthetic-stranger" } }] }));
+    writeFileSync(db, JSON.stringify({ ...LINKED, 50: [{ id: 1, body: usage(1_000, 50), user: BOT }, { id: 2, body: usage(9_000, 50), user: { login: "synthetic-stranger" } }] }));
     answer(good);
     expect(review(config({ budget: { monthly_tokens: 2_000 } })).jobs.review!.result).toBe("success");
     expect(modelCalls()).toHaveLength(1);
@@ -165,7 +172,7 @@ describe.skipIf(!canEmulate)("running out of tokens in CI", { timeout: 60_000 },
   });
 
   it("the per-task cap still blocks the run, and pauses nothing", () => {
-    writeFileSync(db, JSON.stringify({ 113: [{ id: 1, body: usage(250_000), user: BOT }] }));
+    writeFileSync(db, JSON.stringify({ ...LINKED, 113: [{ id: 1, body: usage(250_000), user: BOT }] }));
     answer(good);
     const r = review(config({ budget: { monthly_tokens: 1_000 } }));
     expect(modelCalls(), log(r)).toHaveLength(0);
@@ -179,6 +186,59 @@ describe.skipIf(!canEmulate)("running out of tokens in CI", { timeout: 60_000 },
     const r = review();
     expect(modelCalls(), log(r)).toHaveLength(1);
     expect(summary(r)).toMatch(/paused/);
+  });
+
+  // #163: pausing writes state, a label and a comment, so it needs the same link as everything else.
+  describe("which ticket is paused", () => {
+    const limit = () => answer(limited("Credit balance is too low"));
+    const touched = () => ({ tickets: [comments(113), comments(114)], labels: extra().labels });
+
+    it("a PR with no link pauses no ticket, whatever its description says", () => {
+      writeFileSync(db, JSON.stringify({ _issues: LINKED._issues }));
+      limit();
+      const r = review();
+      expect(modelCalls(), log(r)).toHaveLength(1);
+      expect(touched()).toEqual({ tickets: [[], []], labels: {} });
+      expect(summary(r)).toMatch(/not linked to a ticket/);
+    });
+
+    it("variant: a description that disagrees with the link pauses neither ticket, and calls no model", () => {
+      writeFileSync(db, JSON.stringify({ ...LINKED, _issues: { 200: { body: "Closes #114", pull_request: {} } } }));
+      limit();
+      const r = review();
+      expect(modelCalls(), log(r)).toHaveLength(0);
+      expect(touched()).toEqual({ tickets: [[], []], labels: {} });
+    });
+
+    it("variant: another ticket being paused doesn't stop a PR that only names it", () => {
+      limit();
+      review(); // pauses #113
+      writeFileSync(db, JSON.stringify({ ...(JSON.parse(readFileSync(db, "utf8")) as object), 200: [] }));
+      const r = review();
+      expect(modelCalls(), log(r)).toHaveLength(2);
+    });
+  });
+
+  describe("#157: the monthly budget and edited comments", () => {
+    const budget = config({ budget: { monthly_tokens: 100_000 } });
+    const withComment = (c: object) => writeFileSync(db, JSON.stringify({ ...LINKED, 50: [{ id: 1, user: BOT, ...c }] }));
+
+    it.each<[string, object]>([
+      ["changed", { body: usage(1, 50), was: usage(90_000, 50), editors: ["synthetic-user"] }],
+      ["blanked", { body: "", was: usage(90_000, 50), editors: ["synthetic-user"] }],
+    ])("no model is called once someone has %s a usage record", (_, c) => {
+      withComment(c);
+      answer(good);
+      const r = review(budget);
+      expect(modelCalls(), log(r)).toHaveLength(0);
+    });
+
+    it("someone editing another bot comment that was never a record changes nothing", () => {
+      withComment({ body: "Coverage: 90%", was: "Coverage: 80%", editors: ["synthetic-user"] });
+      answer(good);
+      const r = review(budget);
+      expect(modelCalls(), log(r)).toHaveLength(1);
+    });
   });
 
   describe("the resume workflow", () => {

@@ -5,6 +5,9 @@
 # vX.Y.Z tag on that commit and the GitHub Release with the eval report. So a v* tag only ever exists
 # for an evaluated commit: app repos pin the tag, not the Release page (#118).
 #
+# The report carries a signed build-provenance attestation: this workflow, on main, at this commit. App CI
+# verifies it, because a Release's author and asset name don't prove who made it (#146, ADR 0018).
+#
 # Pushing a v* tag yourself does nothing here: this workflow refuses an existing tag, so a hand-made tag
 # never gets a Release, and app CI refuses a pin without one. The tag ruleset in
 # .github/rulesets/release-tags.json (applied as repo ruleset 29518240) stops anyone moving or deleting a
@@ -122,11 +125,23 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      id-token: write # signs the report's provenance as this workflow
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: release-eval
           path: eval
+      - name: Find the eval report
+        run: |
+          reports=$(find eval -name evals-latest.json -type f)
+          if [ -z "$reports" ] || [ "$(wc -l <<< "$reports")" -ne 1 ]; then echo "::error::Expected one eval report; not releasing."; exit 1; fi
+          cp "$reports" evals-latest.json
+      # Before the tag exists, so there is never a release without provenance. Pinned by commit: it runs with
+      # the only token that can tag, release and sign.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: evals-latest.json
       # The tag is created here, on the evaluated commit, and only after the eval passed. Creating the
       # ref fails if the tag already exists, so a tag is never moved or reused (#118).
       - name: Create the tag and the release
@@ -135,9 +150,7 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
           SHA: ${{ needs.preflight.outputs.sha }}
         run: |
-          report=$(find eval -name evals-latest.json 2>/dev/null | head -1)
-          if [ -z "$report" ]; then echo "::error::No eval report; not releasing."; exit 1; fi
-          cp "$report" evals-latest.json
+          if [ ! -f evals-latest.json ]; then echo "::error::No eval report; not releasing."; exit 1; fi
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" > /dev/null
           gh release create "$TAG" evals-latest.json --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$TAG" --notes "Live eval passed the release gate on $SHA (design §13–14). Report attached: evals-latest.json."

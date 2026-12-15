@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planRows, writePlan, type Deps, type IdStore, type StopInput } from "../src/record.js";
 import { usageLogFile } from "../src/usage-log.js";
-import { currentBranch, workItemFromBranch, workItemFromFile, WORK_ITEM_FILE } from "../src/work-item.js";
+import { activeWorkItem, NO_TICKET, WORK_ITEM_FILE } from "../src/work-item.js";
 
 const fixtures = join(import.meta.dirname, "fixtures");
 const NOW = new Date("2026-12-12T12:00:00.000Z");
@@ -14,11 +14,11 @@ function memoryStore(): IdStore & { data: Map<string, Set<string>> } {
   return { data, load: (k) => new Set(data.get(k) ?? []), save: (k, ids) => void data.set(k, new Set(ids)) };
 }
 
-function repo(branch = "feat/52-record-usage", workItem?: unknown): string {
+function repo(branch = "feat/9-x", workItem: unknown = { id: "#52" }): string {
   const root = mkdtempSync(join(tmpdir(), "usage-repo-"));
   mkdirSync(join(root, ".git"));
   writeFileSync(join(root, ".git/HEAD"), `ref: refs/heads/${branch}\n`);
-  if (workItem !== undefined) {
+  if (workItem !== null) {
     mkdirSync(join(root, ".factory/state"), { recursive: true });
     writeFileSync(join(root, WORK_ITEM_FILE), JSON.stringify(workItem));
   }
@@ -143,17 +143,14 @@ describe("planRows + writePlan", () => {
     expect(plan.rows[0]?.task).toBe("subagent");
   });
 
-  it("prefers the orchestrator's work-item id over the branch", () => {
-    const root = repo("feat/52-record-usage", { id: "#7", tier: "low" });
-    expect(planRows(stop(root), deps).rows[0]?.work_item).toBe("#7");
-  });
-
-  it("writes nothing and flags when the work item is unknown", () => {
-    const root = repo("main");
-    const plan = planRows(stop(root), deps);
-    expect(plan.rows).toEqual([]);
-    expect(plan.flags[0]).toMatch(/which work item/);
-  });
+  it.each([["no work item", null], ["a work item with no id", { tier: "low" }], ["an unreadable id", { id: "52" }]])(
+    "#160: with %s, counts the run as work with no ticket, never the branch's",
+    (_, item) => {
+      const plan = planRows(stop(repo("feat/52-record-usage", item)), deps);
+      expect(plan.rows.map((r) => r.work_item)).toEqual([NO_TICKET, NO_TICKET]);
+      expect(plan.flags).toEqual([]);
+    },
+  );
 
   it("finds the repo from a subfolder", () => {
     const root = repo();
@@ -164,35 +161,18 @@ describe("planRows + writePlan", () => {
 
 describe("which repo a run belongs to (#142)", () => {
   it("is the session's project, not a repo the session moved into", () => {
-    const project = repo("feat/7-x");
-    const plan = planRows(stop(repo("feat/9-y")), { ...deps, env: { CLAUDE_PROJECT_DIR: project } });
+    const project = repo("main", { id: "#7" });
+    const plan = planRows(stop(repo("main", { id: "#9" })), { ...deps, env: { CLAUDE_PROJECT_DIR: project } });
     expect(plan.root).toBe(project);
     expect(plan.rows[0]?.work_item).toBe("#7");
   });
 });
 
 describe("work item lookup", () => {
-  it.each([
-    ["feat/52-record-usage", "#52"],
-    ["fix/7", "#7"],
-    ["docs/usage", undefined],
-    ["main", undefined],
-    [undefined, undefined],
-  ])("branch %s -> %s", (branch, id) => {
-    expect(workItemFromBranch(branch)).toBe(id);
-  });
-
-  it("ignores a work-item file without a valid id", () => {
-    expect(workItemFromFile(repo("main", { tier: "high" }))).toBeUndefined();
-    expect(workItemFromFile(repo("main", { id: "52" }))).toBeUndefined();
-  });
-
-  it("follows a worktree's gitdir file to its HEAD", () => {
-    const main = repo("main");
-    const wt = mkdtempSync(join(tmpdir(), "usage-wt-"));
-    mkdirSync(join(main, ".git/worktrees/wt"), { recursive: true });
-    writeFileSync(join(main, ".git/worktrees/wt/HEAD"), "ref: refs/heads/feat/9-x\n");
-    writeFileSync(join(wt, ".git"), `gitdir: ${join(main, ".git/worktrees/wt")}\n`);
-    expect(currentBranch(wt)).toBe("feat/9-x");
+  it("is the id in the state file, else no ticket", () => {
+    expect(activeWorkItem(repo("main", { id: "#7", tier: "low" }))).toBe("#7");
+    for (const bad of [{ tier: "high" }, { id: "52" }, { id: "#0" }, { id: "#052" }, [], "x"]) {
+      expect(activeWorkItem(repo("feat/52-x", bad)), JSON.stringify(bad)).toBe(NO_TICKET);
+    }
   });
 });

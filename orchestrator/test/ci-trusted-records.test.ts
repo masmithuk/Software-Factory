@@ -1,6 +1,7 @@
 // CI trust boundary (ADR 0015), continued: the records the gate reads.
 //   #132  the cost cap sums .factory/usage.jsonl from the PR head, so a PR can drop its own rows
 //   #133  STATE_STORE: file reads the work item's state from the PR head
+//   #163  the PR's description picks which ticket is charged and whose state changes
 // Both run the workflow's real review job in the Actions emulator, against a fake GitHub comment API and a stub
 // `claude` that counts its calls. Nothing here is live data; no network beyond localhost.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -13,6 +14,7 @@ import { stringify as toYaml } from "yaml";
 import { DEFAULT_CHECKS } from "../src/checks.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { parseStateComment, renderStateComment, toPublicState } from "../src/issue-state.js";
+import { renderLinkComment } from "../src/pr-link.js";
 import { checkNeverPaths } from "../src/never-paths.js";
 import { computeRisk } from "../src/risk.js";
 import { newWorkItem, type WorkItem } from "../src/state.js";
@@ -25,8 +27,9 @@ const FAKE_GITHUB = fileURLToPath(new URL("fake-github.mjs", import.meta.url));
 const canEmulate = ["bash", "git", "jq", "sha256sum"].every((t) => spawnSync(t, ["--version"]).status === 0);
 const temp = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 
-/** The emulator's PR body is `Closes #113`, so that is the work item. */
+/** The emulator's PR is #200 and its body says `Closes #113`. The factory's link on the PR is what makes it #113's. */
 const ITEM = "#113";
+const PR = "200";
 const CAP = 200_000;
 const BASE_CONFIG = toYaml({
   caps: { max_tokens_per_task: CAP },
@@ -40,8 +43,14 @@ const usageRow = (input: number, work_item = ITEM) =>
     tokens: { input, output: 0 }, outcome: "ok",
   })}\n`;
 
-interface Comment { id: number; body: string; user: { login: string } }
+interface Comment { id: number; body: string; user: { login: string }; editors?: string[]; was?: string }
 type Db = Record<string, Comment[]>;
+const BOT = { login: "github-actions[bot]" };
+const link = (work_item: `#${number}`, pr = 200): Comment =>
+  ({ id: 9000, body: renderLinkComment({ v: 1, pr, work_item, by: "synthetic-maintainer", at: "2026-12-15T09:00:00.000Z" }), user: BOT });
+const pull = (body: string) => ({ _issues: { [PR]: { body, pull_request: {} } } });
+/** PR #200, linked to #113 and saying so. */
+const LINKED = { ...pull("Closes #113"), [PR]: [link(ITEM)] };
 
 // Each case runs the whole workflow once or twice, so the default 5 s is too short.
 describe.skipIf(!canEmulate)("the review job's records come only from the factory's own comments", { timeout: 60_000 }, () => {
@@ -76,7 +85,7 @@ describe.skipIf(!canEmulate)("the review job's records come only from the factor
     cleanup(factory, tools, dirname(db));
   });
   beforeEach(() => {
-    writeFileSync(db, "{}");
+    writeFileSync(db, JSON.stringify(LINKED));
     writeFileSync(calls, "");
   });
 
@@ -98,14 +107,14 @@ describe.skipIf(!canEmulate)("the review job's records come only from the factor
     return dir;
   }
 
-  const reply = (input: number, files: string[] = ["src/a.ts"]) =>
+  const reply = (input: number, files: string[] = ["src/a.ts"], work_item = ITEM) =>
     JSON.stringify({
       type: "result", subtype: "success", is_error: false,
       usage: { input_tokens: input, output_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 5_000_000 },
-      result: JSON.stringify({ work_item: ITEM, reviewer: "reviewer-lite", model: "sonnet", risk_tier: "medium", files_reviewed: files, findings: [] }),
+      result: JSON.stringify({ work_item, reviewer: "reviewer-lite", model: "sonnet", risk_tier: "medium", files_reviewed: files, findings: [] }),
     });
 
-  function review(headDir: string, o: { workflow?: string; tokens?: number; env?: Record<string, string> } = {}): RunResult {
+  function review(headDir: string, o: { workflow?: string; tokens?: number; item?: string; env?: Record<string, string> } = {}): RunResult {
     const changed = execFileSync("git", ["diff", "--name-only", "origin/main...HEAD"], { cwd: headDir, encoding: "utf8" });
     return runWorkflow({
       workflow: loadWorkflow(o.workflow ?? LIVE),
@@ -119,7 +128,7 @@ describe.skipIf(!canEmulate)("the review job's records come only from the factor
         FACTORY_REPO: "example-org/example-app",
         GITHUB_API_URL: apiUrl,
         GITLEAKS_SHA256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", // of an empty file
-        CLAUDE_REPLY: reply(o.tokens ?? 1_000, changed.split("\n").filter(Boolean)),
+        CLAUDE_REPLY: reply(o.tokens ?? 1_000, changed.split("\n").filter(Boolean), o.item),
         ...o.env,
       },
     });
@@ -139,7 +148,7 @@ describe.skipIf(!canEmulate)("the review job's records come only from the factor
     describe("once the item's earlier review has used up the cap", () => {
       let spent: string;
       beforeAll(() => {
-        writeFileSync(db, "{}");
+        writeFileSync(db, JSON.stringify(LINKED));
         review(head({}), { tokens: 250_000 });
         spent = readFileSync(db, "utf8");
       }, 60_000);
@@ -221,7 +230,7 @@ describe.skipIf(!canEmulate)("the review job's records come only from the factor
 
     it("the issue's own state is the one used, whatever STATE_STORE and the PR head say", () => {
       const body = renderStateComment(toPublicState(inReview()));
-      writeFileSync(db, JSON.stringify({ 113: [{ id: 1, body, user: { login: "github-actions[bot]" } }] }));
+      writeFileSync(db, JSON.stringify({ ...LINKED, 113: [{ id: 1, body, user: BOT }] }));
       const merged = JSON.stringify({ ...inReview(), state: "merged" });
       const r = review(head({ ".factory/state/113.json": merged }), { env: { STATE_STORE: "file" } });
       expect(recorded(r).outcome, log(r)).toBe("recorded");
@@ -262,6 +271,115 @@ describe.skipIf(!canEmulate)("the review job's records come only from the factor
         expect(r.code, r.err).toBe(0);
         expect(r.unchanged).toBe(false);
       });
+    });
+  });
+
+  // ---- #163 ----
+
+  describe("#163: only the factory's own link ties a PR to a ticket", () => {
+    /** Ticket #113 waiting for review, and #114 the same. Neither may change unless the PR is linked to it. */
+    const tickets = () => Object.fromEntries(["#113", "#114"].map((id, i) => [
+      id.slice(1), [{ id: 1 + i, body: renderStateComment(toPublicState({ ...newWorkItem(id as `#${number}`), state: "review" })), user: BOT }],
+    ]));
+    const seed = (o: object) => writeFileSync(db, JSON.stringify({ ...tickets(), ...o }));
+    const untouched = () => expect({ 113: comments()["113"], 114: comments()["114"] }).toEqual(tickets());
+    const checksItem = (r: RunResult) =>
+      (JSON.parse(readFileSync(join(r.jobs.checks!.temp, "checks.json"), "utf8")) as { work_item: string }).work_item;
+
+    it("control: a linked PR is capped, reviewed and recorded on its ticket", () => {
+      seed(LINKED);
+      const r = review(head({}));
+      expect(modelCalls(), log(r)).toBe(1);
+      expect(recorded(r).outcome, log(r)).toBe("recorded");
+      expect(comments()["113"]!.map((c) => c.body.split("\n")[0])).toEqual(["<!-- factory-state v1 -->", "<!-- factory-usage v1 -->"]);
+      expect(comments()["114"]).toEqual(tickets()["114"]);
+      expect(checksItem(r)).toBe("#113");
+    });
+
+    it.each<[string, object]>([
+      ["names another ticket than its link", { ...pull("Closes #114"), [PR]: [link("#113")] }],
+      ["names another ticket in a different form", { ...pull("Resolves: https://github.com/example-org/example-app/issues/114"), [PR]: [link("#113")] }],
+      ["has a link someone else edited", { ...pull("Closes #113"), [PR]: [{ ...link("#113"), editors: ["synthetic-user"] }] }],
+      ["has a link copied from another PR", { ...pull("Closes #113"), [PR]: [link("#113", 199)] }],
+      ["has a link whose marker someone else took out", { ...pull("Closes #113"), [PR]: [{ ...link("#113"), body: "tidied", was: link("#113").body, editors: ["synthetic-user"] }] }],
+      ["has two links", { ...pull("Closes #113"), [PR]: [link("#113"), { ...link("#114"), id: 9001 }] }],
+    ])("a PR that %s is not reviewed, says why, and changes no ticket", (_, db) => {
+      seed(db);
+      const r = review(head({}));
+      expect(modelCalls(), log(r)).toBe(0);
+      expect(r.jobs.review!.result).toBe("failure");
+      expect(readFileSync(join(r.jobs.review!.temp, "review/summary.md"), "utf8")).toMatch(/not run[\s\S]*person/);
+      untouched();
+      expect(checksItem(r)).toBe("#200");
+    });
+
+    it.each<[string, object]>([
+      ["no link", pull("Closes #113")],
+      ["no link, only a look-alike by someone else", { ...pull("Closes #113"), [PR]: [{ ...link("#113"), user: { login: "synthetic-user" } }] }],
+      ["no link, though its author and assignee are the ticket's", { _issues: {
+        [PR]: { body: "Closes #113", pull_request: {}, user: { login: "synthetic-user" }, assignees: [{ login: "synthetic-user" }] },
+        113: { body: "", user: { login: "synthetic-user" }, assignees: [{ login: "synthetic-user" }] },
+      } }],
+    ])("a PR with %s is reviewed under its own number and changes no ticket", (_, db) => {
+      seed(db);
+      const r = review(head({}), { item: "#200" });
+      expect(modelCalls(), log(r)).toBe(1);
+      expect(recorded(r).outcome, log(r)).toBe("skipped");
+      untouched();
+      expect(comments()[PR]!.some((c) => c.body.includes('"work_item": "#200"'))).toBe(true);
+      expect(checksItem(r)).toBe("#200");
+    });
+
+    it("variant: an unlinked PR still has a cap of its own", () => {
+      seed(pull("Closes #113"));
+      review(head({}), { item: "#200", tokens: 250_000 });
+      const r = review(head({}), { item: "#200" });
+      expect(modelCalls(), log(r)).toBe(1);
+      expect(r.jobs.review!.result).toBe("failure");
+    });
+
+    describe("the Factory link workflow", () => {
+      const files = [TEMPLATE, LIVE].map((f) => f.replace("factory.yml", "factory-link.yml"));
+      const claim = (actor: string, item = "113") => {
+        const step = loadWorkflow(files[0]!).jobs.link!.steps.find((s) => s.name === "Link the PR")!;
+        const ws = temp("factory-link-");
+        symlinkSync(factory, join(ws, ".factory-tool"));
+        return spawnSync("bash", ["-eo", "pipefail", "-c", step.run!], {
+          encoding: "utf8",
+          env: {
+            ...process.env, GITHUB_WORKSPACE: ws, GITHUB_REPOSITORY: "example-org/example-app", GITHUB_API_URL: apiUrl,
+            GITHUB_TOKEN: "synthetic-token", FACTORY_LOGINS: "", PR: "200", ITEM: item, ACTOR: actor,
+          },
+        });
+      };
+
+      it("a person with write access links the PR, and its next review counts on the ticket", () => {
+        seed({ _issues: { ...pull("Closes #113")._issues, 113: {} } });
+        const out = claim("synthetic-maintainer", "#113");
+        expect(out.status, out.stderr).toBe(0);
+        const r = review(head({}));
+        expect(recorded(r).outcome, log(r)).toBe("recorded");
+      });
+
+      it.each([["someone without write access", "synthetic-user", "113"], ["a ticket the PR doesn't say it closes", "synthetic-maintainer", "114"]])(
+        "refuses %s", (_, actor, item) => {
+          seed({ _issues: { ...pull("Closes #113")._issues, 113: {}, 114: {} } });
+          expect(claim(actor, item).status).toBe(1);
+          expect(comments()[PR]).toBeUndefined();
+        });
+
+      it("takes the person from the run, runs only from the default branch, and the live copy matches the template", () => {
+        const [template, live] = files.map((f) => loadWorkflow(f));
+        for (const wf of [template!, live!]) {
+          expect(wf.jobs.link!.if).toContain("default_branch");
+          expect(wf.jobs.link!.steps.find((s) => s.name === "Link the PR")!.env!.ACTOR).toBe("${{ github.triggering_actor }}");
+        }
+        expect(live!.jobs).toEqual(template!.jobs);
+      });
+    });
+
+    it.each([["template", TEMPLATE], ["live", LIVE]])("%s: no step reads the PR's description, title or branch name", (_, file) => {
+      expect(readFileSync(file, "utf8")).not.toMatch(/pull_request\.(body|title|head\.ref)|head_ref|pr-body/);
     });
   });
 

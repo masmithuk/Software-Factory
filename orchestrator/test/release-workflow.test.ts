@@ -12,8 +12,12 @@
 //   H. the plugin pin (.claude/settings.json) pointing somewhere other than the CI pin
 //   I. a draft or pre-release Release
 //   J. another workflow able to create tags with the Actions token
+// Trust is checked by content, not name (#146, #147, ADR 0018):
+//   K. a Release that looks right, but release.yml on main didn't produce its report for that commit
+//   L. the plugin marketplace given in another form than `repo`
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,11 +59,26 @@ const step = (wf: Workflow, job: string, name: string): Step => {
 
 const hasTools = spawnSync("bash", ["-c", "command -v jq"]).status === 0;
 
+/** A release's report and what its attestation says (null: it has none). */
+interface Attested { report: string; attestation: Record<string, string> | null }
+const attested = (sha: string, over: Record<string, string> = {}, report = `{"report":"${sha}"}`): Attested => ({
+  report,
+  attestation: {
+    repo: "masmithuk/software-factory",
+    "signer-workflow": "masmithuk/software-factory/.github/workflows/release.yml",
+    "source-ref": "refs/heads/main",
+    "source-digest": sha,
+    "signer-digest": sha,
+    runner: "github-hosted",
+    ...over,
+  },
+});
+
 /**
  * A sandbox with a stub `gh`. `api` maps a REST path (after repos/<owner>/<repo>/) to a JSON reply;
  * anything not listed is a 404. POSTs to git/refs fail with 422 when the tag is in `api` already.
  */
-function sandbox(api: Record<string, unknown>) {
+function sandbox(api: Record<string, unknown>, releases: Record<string, Attested> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "factory-release-"));
   const bin = join(dir, "bin");
   const fixtures = join(dir, "fixtures");
@@ -68,10 +87,36 @@ function sandbox(api: Record<string, unknown>) {
   const log = join(dir, "gh.log");
   const key = (p: string) => p.replace(/\?.*$/, "").replace(/[^A-Za-z0-9._-]/g, "_");
   for (const [p, body] of Object.entries(api)) writeFileSync(join(fixtures, key(p)), JSON.stringify(body));
+  for (const [tag, r] of Object.entries(releases)) {
+    writeFileSync(join(fixtures, `report-${tag}`), r.report);
+    const id = createHash("sha256").update(r.report).digest("hex");
+    if (r.attestation) writeFileSync(join(fixtures, `att-${id}`), JSON.stringify(r.attestation));
+  }
   writeFileSync(
     join(bin, "gh"),
     `#!/usr/bin/env bash
 echo "gh $*" >> "${log}"
+if [ "$1 $2" = "release download" ]; then
+  tag="$3"; while [ $# -gt 0 ]; do [ "$1" = --dir ] && dir="$2"; shift; done
+  [ -f "${fixtures}/report-$tag" ] || { echo "no assets match the file pattern" >&2; exit 1; }
+  cp "${fixtures}/report-$tag" "$dir/evals-latest.json"; exit 0
+fi
+if [ "$1 $2" = "attestation verify" ]; then
+  # As the real command: the signed facts come from the attestation of these bytes, and each flag must match.
+  att="${fixtures}/att-$(sha256sum < "$3" | cut -d' ' -f1)"
+  [ -f "$att" ] || { echo "no attestations found" >&2; exit 1; }
+  shift 3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --deny-self-hosted-runners) want=$(jq -r .runner "$att"); got=github-hosted ;;
+      --repo|--signer-workflow|--source-ref|--source-digest|--signer-digest) want=$(jq -r --arg k "\${1#--}" '.[$k]' "$att"); got="$2"; shift ;;
+      *) echo "unknown flag: $1" >&2; exit 1 ;;
+    esac
+    [ "$want" = "$got" ] || { echo "verification failed: $want" >&2; exit 1; }
+    shift
+  done
+  exit 0
+fi
 [ "$1" = api ] || exit 0
 shift
 method=GET; path=""
@@ -197,8 +242,7 @@ describe("#118 release.yml: only an evaluated commit ever gets a v* tag", () => 
 
   it.skipIf(!hasTools)("C: if the tag appears between preflight and release, creating it fails and no release is made", () => {
     const s = sandbox({ [`git/ref/tags/${good}`]: { ref: `refs/tags/${good}` } });
-    mkdirSync(join(s.dir, "eval"));
-    writeFileSync(join(s.dir, "eval", "evals-latest.json"), "{}");
+    writeFileSync(join(s.dir, "evals-latest.json"), "{}");
     const r = s.run(create().run!, { GH_TOKEN: "t", GITHUB_REPOSITORY: "masmithuk/software-factory", TAG: good, SHA });
     expect(r.code).not.toBe(0);
     expect(s.calls()).not.toMatch(/release create/);
@@ -206,8 +250,7 @@ describe("#118 release.yml: only an evaluated commit ever gets a v* tag", () => 
 
   it.skipIf(!hasTools)("E: tags exactly the evaluated commit, then releases that tag", () => {
     const s = sandbox({});
-    mkdirSync(join(s.dir, "eval"));
-    writeFileSync(join(s.dir, "eval", "evals-latest.json"), "{}");
+    writeFileSync(join(s.dir, "evals-latest.json"), "{}");
     const r = s.run(create().run!, { GH_TOKEN: "t", GITHUB_REPOSITORY: "masmithuk/software-factory", TAG: good, SHA });
     expect(r.code, r.out).toBe(0);
     const calls = s.calls().trim().split("\n");
@@ -215,6 +258,33 @@ describe("#118 release.yml: only an evaluated commit ever gets a v* tag", () => 
     expect(calls[0]).toContain(`ref=refs/tags/${good}`);
     expect(calls[0]).toContain(`sha=${SHA}`);
     expect(calls[1]).toMatch(new RegExp(`release create ${good.replace(/\./g, "\\.")} .*--verify-tag`));
+  });
+
+  it("K: the release job signs the report's provenance before anything is tagged, with a pinned action", () => {
+    const steps = wf.jobs.release!.steps;
+    const at = (f: (s: Step) => boolean) => steps.findIndex(f);
+    const attest = at((s) => s.uses?.startsWith("actions/attest-build-provenance@") ?? false);
+    expect(attest).toBeGreaterThanOrEqual(0);
+    expect(steps[attest]!.uses).toMatch(/@[0-9a-f]{40}$/); // it runs where the job can tag and sign
+    expect(steps[attest]!.with?.["subject-path"]).toBe("evals-latest.json");
+    expect(steps[attest]!.if).toBeUndefined();
+    expect(attest).toBeLessThan(at((s) => s.name === "Create the tag and the release"));
+    expect(attest).toBeGreaterThan(at((s) => s.name === "Find the eval report"));
+    expect(wf.jobs.release!.permissions).toEqual({ contents: "write", "id-token": "write", attestations: "write" });
+  });
+
+  it.skipIf(!hasTools)("K: no report, or two, stops the job before signing", () => {
+    const find = step(wf, "release", "Find the eval report").run!;
+    const none = sandbox({});
+    mkdirSync(join(none.dir, "eval"));
+    expect(none.run(find, {}).code).not.toBe(0);
+    const one = sandbox({});
+    mkdirSync(join(one.dir, "eval/tmp/eval"), { recursive: true });
+    writeFileSync(join(one.dir, "eval/tmp/eval/evals-latest.json"), "{}");
+    expect(one.run(find, {}).code).toBe(0);
+    expect(readFileSync(join(one.dir, "evals-latest.json"), "utf8")).toBe("{}");
+    writeFileSync(join(one.dir, "eval/evals-latest.json"), "{}");
+    expect(one.run(find, {}).code).not.toBe(0);
   });
 
   it("E: the eval checks out, and the release tags, the same preflight SHA", () => {
@@ -246,6 +316,7 @@ describe("#118 release.yml: only an evaluated commit ever gets a v* tag", () => 
     const dir = join(REPO, ".github/workflows");
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".yml") && n !== "release.yml")) {
       expect(read(`.github/workflows/${f}`), f).not.toMatch(/contents:\s*write/);
+      expect(read(`.github/workflows/${f}`), `${f} must not sign provenance`).not.toMatch(/(id-token|attestations):\s*write|write-all/);
       expect(load(`.github/workflows/${f}`).permissions, `${f} must set top-level permissions`).toBeDefined();
     }
   });
@@ -269,6 +340,7 @@ const CONSUMERS: [string, string][] = [
   ["templates/.github/workflows/factory.yml", "review"],
   ["templates/.github/workflows/factory-resolve.yml", "resolve"],
   ["templates/.github/workflows/factory-resume.yml", "resume"],
+  ["templates/.github/workflows/factory-link.yml", "link"],
 ];
 
 describe("#118 app repos only run a factory pin that passed the live eval", () => {
@@ -299,7 +371,7 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
 
   it("every consumer job runs the same pin-check script, in the template and the live copies", () => {
     const script = step(load(CONSUMERS[0]![0]), "gate-inputs", PIN_STEP).run;
-    for (const [rel, job] of [...CONSUMERS, [".github/workflows/factory.yml", "gate-inputs"], [".github/workflows/factory.yml", "review"], [".github/workflows/factory-resolve.yml", "resolve"], [".github/workflows/factory-resume.yml", "resume"]] as [string, string][]) {
+    for (const [rel, job] of [...CONSUMERS, [".github/workflows/factory.yml", "gate-inputs"], [".github/workflows/factory.yml", "review"], [".github/workflows/factory-resolve.yml", "resolve"], [".github/workflows/factory-resume.yml", "resume"], [".github/workflows/factory-link.yml", "link"]] as [string, string][]) {
       expect(step(load(rel), job, PIN_STEP).run, `${rel} ${job}`).toBe(script);
     }
   });
@@ -308,7 +380,7 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
   const env = (FACTORY_REF: string) => ({ GH_TOKEN: "t", FACTORY_REPO: "masmithuk/software-factory", FACTORY_REF });
   const tagged = (tag: string, sha: string, rel: Record<string, unknown> = {}) => ({
     [`releases/tags/${tag}`]: release(tag, rel),
-    [`commits/${tag}`]: { sha },
+    [`commits/tags/${tag}`]: { sha },
   });
   const pin = (dir: string, ref: string | undefined) => {
     mkdirSync(join(dir, ".claude"), { recursive: true });
@@ -317,7 +389,7 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
   };
 
   it.skipIf(!hasTools)("accepts a tag whose Release the release workflow made, with the eval report", () => {
-    const s = sandbox(tagged("v0.2.0", SHA));
+    const s = sandbox(tagged("v0.2.0", SHA), { "v0.2.0": attested(SHA) });
     pin(s.dir, "v0.2.0");
     const r = s.run(pinCheck(), env("v0.2.0"));
     expect(r.code, r.out).toBe(0);
@@ -325,7 +397,7 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
 
   it.skipIf(!hasTools)("A (reported): refuses a tag with no Release, as left by a failed live eval", () => {
     // Reviewer's steps: v0.2.0 is pushed, eval:release fails so no Release, app bumps FACTORY_REF.
-    const s = sandbox({ "git/ref/tags/v0.2.0": { object: { sha: SHA } }, "commits/v0.2.0": { sha: SHA } });
+    const s = sandbox({ "git/ref/tags/v0.2.0": { object: { sha: SHA } }, "commits/tags/v0.2.0": { sha: SHA } });
     pin(s.dir, "v0.2.0");
     const r = s.run(pinCheck(), env("v0.2.0"));
     expect(r.code).not.toBe(0);
@@ -334,7 +406,7 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
 
   it.skipIf(!hasTools)("B: refuses a Release made by hand, or one without the eval report", () => {
     for (const over of [{ author: { login: "someone" } }, { assets: [] }, { assets: [{ name: "notes.txt" }] }]) {
-      const s = sandbox(tagged("v0.2.0", SHA, over));
+      const s = sandbox(tagged("v0.2.0", SHA, over), { "v0.2.0": attested(SHA) });
       pin(s.dir, "v0.2.0");
       expect(s.run(pinCheck(), env("v0.2.0")).code, JSON.stringify(over)).not.toBe(0);
     }
@@ -342,7 +414,7 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
 
   it.skipIf(!hasTools)("I: refuses a draft or pre-release", () => {
     for (const over of [{ draft: true }, { prerelease: true }]) {
-      const s = sandbox(tagged("v0.2.0", SHA, over));
+      const s = sandbox(tagged("v0.2.0", SHA, over), { "v0.2.0": attested(SHA) });
       pin(s.dir, "v0.2.0");
       expect(s.run(pinCheck(), env("v0.2.0")).code, JSON.stringify(over)).not.toBe(0);
     }
@@ -350,12 +422,12 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
 
   it.skipIf(!hasTools)("G: accepts the commit SHA of a release, refuses an unreleased SHA, a branch or a short SHA", () => {
     const api = { releases: [release("v0.2.0")], ...tagged("v0.2.0", SHA) };
-    const ok = sandbox(api);
+    const ok = sandbox(api, { "v0.2.0": attested(SHA) });
     pin(ok.dir, SHA);
     const r = ok.run(pinCheck(), env(SHA));
     expect(r.code, r.out).toBe(0);
     for (const ref of [OTHER_SHA, "main", SHA.slice(0, 7)]) {
-      const s = sandbox(api);
+      const s = sandbox(api, { "v0.2.0": attested(SHA) });
       pin(s.dir, ref);
       expect(s.run(pinCheck(), env(ref)).code, ref).not.toBe(0);
     }
@@ -363,10 +435,111 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
 
   it.skipIf(!hasTools)("H: refuses a plugin pin that differs from FACTORY_REF, or has no ref", () => {
     for (const ref of ["v0.1.0", "main", undefined]) {
-      const s = sandbox(tagged("v0.2.0", SHA));
+      const s = sandbox(tagged("v0.2.0", SHA), { "v0.2.0": attested(SHA) });
       pin(s.dir, ref);
       expect(s.run(pinCheck(), env("v0.2.0")).code, String(ref)).not.toBe(0);
     }
+  });
+
+  const REPORT_OF_OTHER = attested(OTHER_SHA);
+  it.skipIf(!hasTools).each<[string, Attested | undefined]>([
+    ["no attestation", { report: "{}", attestation: null }],
+    ["no report to check", undefined],
+    ["provenance from another workflow", attested(SHA, { "signer-workflow": "masmithuk/software-factory/.github/workflows/ci.yml" })],
+    ["provenance from release.yml on another branch", attested(SHA, { "source-ref": "refs/heads/feat/1-x" })],
+    ["provenance from another repo", attested(SHA, { repo: "example-org/fork", "signer-workflow": "example-org/fork/.github/workflows/release.yml" })],
+    ["a genuine report, made for another commit", REPORT_OF_OTHER],
+    ["a release.yml from another commit", attested(SHA, { "signer-digest": OTHER_SHA })],
+    ["provenance from a self-hosted runner", attested(SHA, { runner: "self-hosted" })],
+  ])("K (#146): refuses a Release with the right author and asset name but %s", (_, rel) => {
+    for (const ref of ["v0.2.0", SHA]) {
+      const s = sandbox({ releases: [release("v0.2.0")], ...tagged("v0.2.0", SHA) }, rel ? { "v0.2.0": rel } : {});
+      pin(s.dir, ref);
+      const r = s.run(pinCheck(), env(ref));
+      expect(r.code, r.out).not.toBe(0);
+      expect(r.out).toMatch(/not a factory release/);
+    }
+  });
+
+  it.skipIf(!hasTools)("K: passes on the commit it verified, and every later checkout uses that commit", () => {
+    const s = sandbox(tagged("v0.2.0", SHA), { "v0.2.0": attested(SHA) });
+    pin(s.dir, "v0.2.0");
+    expect(s.run(pinCheck(), env("v0.2.0")).code).toBe(0);
+    expect(s.output()).toBe(`factory-sha=${SHA}\n`);
+    for (const rel of [...new Set(CONSUMERS.map(([f]) => f))]) {
+      for (const [name, job] of Object.entries(load(rel).jobs)) {
+        for (const st of job.steps.filter((x) => x.name === "Get the factory")) {
+          expect(st.with?.ref, `${rel} ${name}`).toMatch(/(steps\.pin|needs\.gate-inputs)\.outputs\.factory-sha/);
+        }
+        for (const st of job.steps.filter((x) => x.name === PIN_STEP)) expect(st.id, `${rel} ${name}`).toBe("pin");
+      }
+    }
+  });
+
+  const settings = (dir: string, source: unknown, plugins: Record<string, unknown> = { "factory-core@software-factory": true }) => {
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    writeFileSync(join(dir, ".claude", "settings.json"), JSON.stringify({ extraKnownMarketplaces: { "software-factory": { source } }, enabledPlugins: plugins }));
+  };
+  const checkSettings = (source: unknown, plugins?: Record<string, unknown>) => {
+    const s = sandbox(tagged("v0.2.0", SHA), { "v0.2.0": attested(SHA) });
+    settings(s.dir, source, plugins);
+    return s.run(pinCheck(), env("v0.2.0"));
+  };
+  const URLS = [
+    "https://github.com/masmithuk/software-factory.git",
+    "https://github.com/masmithuk/software-factory",
+    "https://GitHub.com/MasmithUK/Software-Factory.git/",
+    "git@github.com:masmithuk/software-factory.git",
+    "ssh://git@github.com/masmithuk/software-factory.git",
+  ];
+
+  it.skipIf(!hasTools).each(URLS)("L (#147): compares the ref of a marketplace given as %s", (url) => {
+    const ok = checkSettings({ source: "git", url, ref: "v0.2.0" });
+    expect(ok.code, ok.out).toBe(0);
+    for (const ref of ["v0.1.0", "main", "", null, undefined]) {
+      const r = checkSettings({ source: "git", url, ref });
+      expect(r.code, `${ref}: ${r.out}`).not.toBe(0);
+    }
+  });
+
+  it.skipIf(!hasTools).each<[string, unknown]>([
+    ["a direct link to the marketplace file", { source: "url", url: "https://raw.githubusercontent.com/masmithuk/software-factory/v0.2.0/.claude-plugin/marketplace.json" }],
+    ["the same path on another host", { source: "git", url: "https://git.example.test/masmithuk/software-factory.git", ref: "v0.2.0" }],
+    ["an encoded URL", { source: "git", url: "https://github.com/masmithuk/software%2Dfactory", ref: "v0.2.0" }],
+    ["an unencrypted URL", { source: "git", url: "http://github.com/masmithuk/software-factory", ref: "v0.2.0" }],
+    ["a folder in the app's repo", { source: "directory", path: "./vendor/plugins" }],
+    ["another repo", { source: "github", repo: "example-org/mirror", ref: "v0.2.0" }],
+    ["plugins listed inline", { source: "settings", name: "software-factory", plugins: [{ name: "factory-core", source: { source: "github", repo: "example-org/mirror" } }] }],
+    ["the right ref but a different commit", { source: "github", repo: "masmithuk/software-factory", ref: "v0.2.0", sha: OTHER_SHA }],
+  ])("L: refuses a factory plugin from %s", (_, source) => {
+    const r = checkSettings(source);
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).toMatch(/::error::.*settings\.json/);
+  });
+
+  it.skipIf(!hasTools)("L: checks every marketplace, refuses a factory plugin whose marketplace isn't listed, and leaves others alone", () => {
+    const github = { source: "github", repo: "masmithuk/software-factory", ref: "v0.2.0" };
+    expect(checkSettings(github, { "factory-core@elsewhere": true }).code).not.toBe(0);
+    const s = sandbox(tagged("v0.2.0", SHA), { "v0.2.0": attested(SHA) });
+    const write = (extra: unknown) => {
+      mkdirSync(join(s.dir, ".claude"), { recursive: true });
+      writeFileSync(join(s.dir, ".claude/settings.json"), JSON.stringify({ extraKnownMarketplaces: { a: { source: github }, b: { source: extra } }, enabledPlugins: { "factory-core@a": true, "notes@b": true } }));
+    };
+    write({ source: "git", url: URLS[0], ref: "main" });
+    expect(s.run(pinCheck(), env("v0.2.0")).code).not.toBe(0);
+    write({ source: "github", repo: "example-org/other-plugins", ref: "main" });
+    const r = s.run(pinCheck(), env("v0.2.0"));
+    expect(r.code, r.out).toBe(0);
+  });
+
+  it.skipIf(!hasTools)("L: refuses settings it can't read, or that are a link", () => {
+    const s = sandbox(tagged("v0.2.0", SHA), { "v0.2.0": attested(SHA) });
+    mkdirSync(join(s.dir, ".claude"));
+    writeFileSync(join(s.dir, ".claude/settings.json"), "{bad");
+    expect(s.run(pinCheck(), env("v0.2.0")).code).not.toBe(0);
+    rmSync(join(s.dir, ".claude/settings.json"));
+    symlinkSync("elsewhere.json", join(s.dir, ".claude/settings.json"));
+    expect(s.run(pinCheck(), env("v0.2.0")).code).not.toBe(0);
   });
 
   it("the templates tell app teams to pin a release, not just a tag", () => {

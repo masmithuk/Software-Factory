@@ -1,6 +1,8 @@
 // A tiny fake of GitHub's issue-comment API for the review job's tests (#132, #133). A separate process,
 // because the Actions emulator runs steps synchronously. Usage: node fake-github.mjs <db.json>; prints its port.
 // Comments are stored in <db.json> as { "<issue>": [{ id, body, user: { login } }] }, so tests can seed and read them.
+// `editors` on a comment lists who edited it, and `was` is what it said before. "_issues": { "<n>": { body, pull_request, state } } describes issues and PRs.
+// Comments are listed through GraphQL, as the factory does, because only that says who edited them.
 // Everything it creates is by github-actions[bot], as with the real workflow token.
 // Labels, issues and restarted runs (#138) live next to it in <db.json>.issues:
 // { labels: { "<issue>": [name] }, issues: [{ number, body, user }], reran: [run], head: "<sha>", permission: "write" }.
@@ -14,6 +16,8 @@ const loadExtra = () => ({ labels: {}, issues: [], reran: [], head: "1".repeat(4
 const saveExtra = (x) => writeFileSync(extra, JSON.stringify(x));
 const save = (d) => writeFileSync(db, JSON.stringify(d));
 
+const comments = (d) => Object.entries(d).filter(([k]) => k !== "_issues").flatMap(([, v]) => v);
+
 const server = createServer((req, res) => {
   let text = "";
   req.on("data", (c) => (text += c));
@@ -23,21 +27,38 @@ const server = createServer((req, res) => {
     const d = load();
     const list = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(url.pathname);
     const one = /^\/repos\/[^/]+\/[^/]+\/issues\/comments\/(\d+)$/.exec(url.pathname);
-    if (list && req.method === "GET") {
-      const size = Number(url.searchParams.get("per_page") ?? 30);
-      const page = Number(url.searchParams.get("page") ?? 1);
-      return send(200, (d[list[1]] ?? []).slice((page - 1) * size, page * size));
+    const actor = (login) => (login.endsWith("[bot]") ? { __typename: "Bot", login: login.slice(0, -5) } : { __typename: "User", login });
+    if (url.pathname === "/graphql" && req.method === "POST") {
+      const { variables } = JSON.parse(text);
+      const node = (c) => {
+        const editors = c.editors ?? [];
+        return {
+          includesCreatedEdit: editors.length > 0,
+          id: `node-${c.id}`, fullDatabaseId: String(c.id), body: c.body, author: actor(c.user.login),
+          lastEditedAt: editors.length ? "2026-12-15T09:00:00Z" : null, editor: editors.length ? actor(editors.at(-1)) : null,
+          userContentEdits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: editors.map((e) => ({ editor: actor(e), diff: c.was ?? c.body })) },
+        };
+      };
+      if (variables.ids) return send(200, { data: { nodes: variables.ids.map((id) => { const c = comments(d).find((x) => `node-${x.id}` === id); return c ? node(c) : null; }) } });
+      const nodes = (d[String(variables.number)] ?? []).map(node);
+      return send(200, { data: { repository: { issueOrPullRequest: { comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } } });
+    }
+    const issue = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)$/.exec(url.pathname);
+    if (issue && req.method === "GET") {
+      const known = d._issues?.[issue[1]];
+      return known ? send(200, { number: Number(issue[1]), state: "open", ...known }) : send(404, {});
     }
     if (list && req.method === "POST") {
-      const comment = { id: 1 + Object.values(d).flat().length, body: JSON.parse(text).body, user: { login: "github-actions[bot]" } };
+      const comment = { id: 1 + comments(d).length, body: JSON.parse(text).body, user: { login: "github-actions[bot]" } };
       (d[list[1]] ??= []).push(comment);
       save(d);
       return send(201, comment);
     }
     if (one && req.method === "PATCH") {
-      const comment = Object.values(d).flat().find((c) => c.id === Number(one[1]));
+      const comment = comments(d).find((c) => c.id === Number(one[1]));
       if (!comment) return send(404, {});
       comment.body = JSON.parse(text).body;
+      (comment.editors ??= []).push("github-actions[bot]");
       save(d);
       return send(200, comment);
     }
@@ -45,7 +66,7 @@ const server = createServer((req, res) => {
     const x = loadExtra();
     const bot = { login: "github-actions[bot]" };
     let m;
-    if (path === "/issues/comments" && req.method === "GET") return send(200, Object.values(d).flat());
+    if (path === "/issues/comments" && req.method === "GET") return send(200, comments(d).map((c) => ({ ...c, node_id: `node-${c.id}` })));
     if (path === "/issues" && req.method === "GET") {
       const label = url.searchParams.get("labels");
       return send(200, Object.entries(x.labels).filter(([, ls]) => ls.includes(label)).map(([number, ls]) => ({
@@ -84,7 +105,7 @@ const server = createServer((req, res) => {
     }
     if (/^\/actions\/runs\/\d+$/.test(path)) return send(200, { head_sha: "1".repeat(40) });
     if (/^\/pulls\/\d+$/.test(path)) return send(200, { state: "open", head: { sha: x.head } });
-    if (/^\/collaborators\/[^/]+\/permission$/.test(path)) return send(200, { permission: x.permission });
+    if (/^\/collaborators\/[^/]+\/permission$/.test(path)) return send(200, { permission: path.includes("/synthetic-user/") ? "read" : x.permission });
     return send(404, {});
   });
 });

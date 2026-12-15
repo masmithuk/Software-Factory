@@ -1,0 +1,154 @@
+# Software Factory — link a PR to its work item (#163, ADR 0018).
+#
+# The factory counts a PR's reviews, tokens and state towards a ticket only if it recorded the link itself. Text in
+# the PR (`Closes #n`, the branch name, its author) never does that. To link one: Actions → Factory link → Run
+# workflow, from the default branch, with the two numbers. The person who runs it needs write access. The link is
+# one comment on the PR, written by this workflow's token. Don't edit it: an edited link is refused.
+# No model calls; no secrets beyond the workflow's own token.
+#
+# Setup: copy this file to .github/workflows/factory-link.yml and set the `# per-repo` lines, as in factory.yml.
+# FACTORY_REF must be a factory release: a vX.Y.Z tag that has a GitHub Release, or the commit SHA of one,
+# never a branch (#82, #118).
+name: Factory link
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        required: true
+        type: string
+      work_item:
+        description: "Ticket number the PR is for"
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: factory-link
+  cancel-in-progress: false
+
+env:
+  FACTORY_REPO: masmithuk/software-factory      # per-repo
+  FACTORY_REF: v0.1.0                           # per-repo: a released tag or its SHA, never a branch
+  FACTORY_LOGINS: ""                            # per-repo: comma-separated accounts the factory acts as
+
+jobs:
+  link:
+    name: link-pr
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
+      # workflow made, or the commit SHA of one. A name proves nothing, so the eval report's signed build
+      # provenance must show that release.yml on main made it from this exact commit (#146, ADR 0018).
+      # Later steps check out that commit, not the tag. Every plugin marketplace in .claude/settings.json is
+      # compared with the pin too, however its source is written (#147), or agents run unchecked code.
+      - name: Check the factory pin is a release
+        id: pin
+        if: env.FACTORY_REPO != github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$FACTORY_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            tags="$FACTORY_REF"
+          elif [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            tags=$(gh api --paginate "repos/$FACTORY_REPO/releases?per_page=100" | jq -r '.[] | select(.draft | not) | .tag_name')
+          else
+            echo "::error::FACTORY_REF must be a factory release tag (vX.Y.Z) or the full commit SHA of one, not '$FACTORY_REF'."; exit 1
+          fi
+          pinned=""
+          for tag in $tags; do
+            release=$(gh api "repos/$FACTORY_REPO/releases/tags/$tag" 2> /dev/null) || continue
+            jq -e '(.draft | not) and (.prerelease | not) and .author.login == "github-actions[bot]"
+              and any(.assets[]; .name == "evals-latest.json")' <<< "$release" > /dev/null || continue
+            sha=$(gh api "repos/$FACTORY_REPO/commits/tags/$tag" 2> /dev/null | jq -r .sha) || continue
+            if [ "$FACTORY_REF" != "$tag" ] && [ "$FACTORY_REF" != "$sha" ]; then continue; fi
+            report=$(mktemp -d)
+            gh release download "$tag" --repo "$FACTORY_REPO" --pattern evals-latest.json --dir "$report" || continue
+            gh attestation verify "$report/evals-latest.json" --repo "$FACTORY_REPO" \
+              --signer-workflow "$FACTORY_REPO/.github/workflows/release.yml" --source-ref refs/heads/main \
+              --source-digest "$sha" --signer-digest "$sha" --deny-self-hosted-runners || continue
+            pinned="$tag"; break
+          done
+          if [ -z "$pinned" ]; then
+            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (it needs a GitHub Release whose evals-latest.json has build provenance from release.yml on main for that commit). Pin a released version."; exit 1
+          fi
+          settings=.claude/settings.json
+          if [ -L "$settings" ]; then
+            echo "::error::$settings is a link, so the plugin pin can't be checked. Commit it as a file."; exit 1
+          fi
+          if [ -f "$settings" ]; then
+            problems=$(jq -r --arg repo "$FACTORY_REPO" --arg ref "$FACTORY_REF" --arg sha "$sha" '
+              ($repo | ascii_downcase) as $factory
+              # Any text that names the factory repo, with every separator read as "/".
+              | def names_factory: [.. | strings | "/" + (ascii_downcase | gsub("[^a-z0-9._%-]+"; "/")) + "/"]
+                  | any(contains("/" + $factory + "/") or contains("/" + $factory + ".git/"));
+              def is_factory: if type != "object" then false
+                elif .source == "github" then (.repo | type) == "string" and (.repo | ascii_downcase) == $factory
+                elif .source == "git" then (.url | type) == "string" and (.url | ascii_downcase | rtrimstr("/") | rtrimstr(".git")) as $url
+                  | any("https://github.com/", "ssh://git@github.com/", "git@github.com:"; . + $factory == $url)
+                else false end;
+              def unclear: [.source?.url?, .source?.repo? | strings] | any(test("%|/[.]{1,2}/"));
+              (.extraKnownMarketplaces // {}) as $markets
+              | ($markets | to_entries[] | .key as $name | .value
+                | if (.source | is_factory) then
+                    if .source.ref != $ref then "pins the factory plugin to \(.source.ref // "(none)") in marketplace \($name), but FACTORY_REF is \($ref). Pin both to the same release."
+                    elif (.source.sha // $sha) != $sha then "pins marketplace \($name) to a commit that is not release \($ref)."
+                    else empty end
+                  elif unclear then "gives marketplace \($name) an address that can not be compared with the pin. Write it plainly."
+                  elif names_factory then "names the factory repo in marketplace \($name) in a form that can not be pinned. Use source github, repo and ref."
+                  else empty end),
+                ((.enabledPlugins // {}) | to_entries[] | select(.value != false) | .key
+                | select(ascii_downcase | test("^factory-(core|enterprise)(@|$)"))
+                | (split("@")[1:] | join("@")) as $name
+                | select($markets[$name].source | is_factory | not)
+                | "enables \(.), but marketplace \($name) is not the factory repo at the pinned release.")
+            ' "$settings")
+            if [ -n "$problems" ]; then
+              while IFS= read -r problem; do echo "::error::$settings $problem"; done <<< "$problems"
+              exit 1
+            fi
+          fi
+          echo "factory-sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Factory pin $FACTORY_REF is release $pinned, commit $sha."
+
+      - name: Get the factory
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FACTORY_REPO }}
+          ref: ${{ env.FACTORY_REPO == github.repository && github.sha || steps.pin.outputs.factory-sha }}
+          path: .factory-tool
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the orchestrator
+        working-directory: .factory-tool
+        run: npm ci && npm run build -w orchestrator
+
+      - name: Link the PR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          ITEM: ${{ inputs.work_item }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          node "$GITHUB_WORKSPACE/.factory-tool/orchestrator/dist/src/bin/pr-link.js" set --pr "${PR#\#}" --work-item "#${ITEM#\#}" \
+            --by "$ACTOR" --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS"

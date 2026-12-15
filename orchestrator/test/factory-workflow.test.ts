@@ -71,9 +71,10 @@ describe("#72: the gate is never built from the PR under review", () => {
       const get = step(template, job, "Get the factory");
       expect(get.if, "must also run in the factory's own repo").toBeUndefined();
       expect(get.with?.path).toBe(".factory-tool");
-      expect(get.with?.ref).toBe(
-        "${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || env.FACTORY_REF }}",
-      );
+      // In an app repo: the commit the pin check verified, not the tag's name (ADR 0018). The verdict job also
+      // runs when that check failed, only to report the failure, so it falls back to the configured pin.
+      const verified = job === "review" ? "steps.pin.outputs.factory-sha" : "needs.gate-inputs.outputs.factory-sha || env.FACTORY_REF";
+      expect(get.with?.ref).toBe(`\${{ env.FACTORY_REPO == github.repository && github.event.pull_request.base.sha || ${verified} }}`);
     });
   }
 
@@ -190,7 +191,7 @@ describe("#82: app repos pin a factory release", () => {
     return Object.values(settings.extraKnownMarketplaces)[0]?.source.ref;
   };
 
-  for (const rel of [TEMPLATE, "templates/.github/workflows/factory-resolve.yml", "templates/.github/workflows/factory-resume.yml"]) {
+  for (const rel of [TEMPLATE, "templates/.github/workflows/factory-resolve.yml", "templates/.github/workflows/factory-resume.yml", "templates/.github/workflows/factory-link.yml"]) {
     it(`${rel}: FACTORY_REF is a release tag or commit SHA, not a branch`, () => {
       const ref = load(rel).env.FACTORY_REF;
       expect(ref).toMatch(/^(v\d+\.\d+\.\d+|[0-9a-f]{40})$/);

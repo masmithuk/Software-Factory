@@ -52,15 +52,6 @@ function renamedTo(path: string): string {
   return plain ? plain[1]! : path;
 }
 
-/**
- * The work item a PR is for: the first `Closes|Fixes|Resolves #n` in its body (CLAUDE.md asks for one),
- * else the PR's own number, so a review always has an id.
- */
-export function workItemFromPr(body: string | null | undefined, prNumber: number): WorkItemId {
-  const m = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/i.exec(body ?? "");
-  return `#${m ? Number(m[1]) : prNumber}`;
-}
-
 const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
 
 /** Package names in `after` that are not in `before` (either may be missing or unparsable → treated as empty). */

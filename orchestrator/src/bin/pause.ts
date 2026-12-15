@@ -23,7 +23,7 @@ import { loadConfig, loadConfigFile } from "../config.js";
 import type { WorkItemId } from "../contracts.js";
 import { githubIssuesApi } from "../github-issues.js";
 import { githubPermissionLookup, type IssuesEvent } from "../issue-resolution.js";
-import { DEFAULT_TRUSTED_AUTHORS, issueCommentStateStore, trustedCommentFilter } from "../issue-state.js";
+import { DEFAULT_TRUSTED_AUTHORS, issueCommentStateStore } from "../issue-state.js";
 import { BACKOFF, runWithBackoff, type AgentRun } from "../limits.js";
 import { applyResumeLabel, listPaused, pauseItem, resumeDue, updateStatus, type PauseDeps, type PauseLimit } from "../pause.js";
 import { PAUSE_CAUSES } from "../state.js";
@@ -93,7 +93,7 @@ async function githubDeps(values: Values, root: string) {
   const deps: PauseDeps = {
     store: issueCommentStateStore({ api: github, trustedAuthors }),
     usage: issueCommentUsageStore({ api: github, trustedAuthors }),
-    isTrusted: trustedCommentFilter(trustedAuthors),
+    trustedAuthors,
     github,
     config: values.config ? await loadConfigFile(resolve(values.config)) : await loadConfig(root),
     now: new Date(),
@@ -142,9 +142,9 @@ async function apply(values: Values, deps: PauseDeps): Promise<number> {
   const limit = readLimit(values.limit);
   const pr = positive(values, "pr");
   const runId = positive(values, "run");
-  // With no `Closes #n` the work item is the PR itself: there is no ticket to keep state or take labels on.
+  // An unlinked PR is its own work item (ADR 0018): there is no ticket to keep state or take labels on.
   const result = pr !== undefined && id === `#${pr}`
-    ? { outcome: "not-paused" as const, work_item: id, why: "the PR names no ticket (`Closes #n`)" }
+    ? { outcome: "not-paused" as const, work_item: id, why: "the PR is not linked to a ticket" }
     : await pauseItem(id, limit, { stage: "review", ...(runId ? { run: runId } : {}), ...(pr ? { pr } : {}) }, deps);
   print(result);
   if (result.outcome === "paused") for (const w of result.warnings) process.stderr.write(`warning: ${w}\n`);

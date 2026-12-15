@@ -24,10 +24,12 @@ function run(input: unknown, opts: { dist?: string; env?: Record<string, string>
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
-function repo(branch = "feat/52-record-usage"): string {
+function repo(): string {
   const root = mkdtempSync(join(tmpdir(), "usage-e2e-"));
   mkdirSync(join(root, ".git"));
-  writeFileSync(join(root, ".git/HEAD"), `ref: refs/heads/${branch}\n`);
+  writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/main\n");
+  mkdirSync(join(root, ".factory/state"), { recursive: true });
+  writeFileSync(join(root, ".factory/state/work-item.json"), '{"id":"#52"}');
   return root;
 }
 
@@ -67,7 +69,6 @@ describe("compiled hook over stdin", () => {
   it.each([
     ["unparseable input", "{not json"],
     ["no repo", { cwd: mkdtempSync(join(tmpdir(), "usage-norepo-")), hook_event_name: "Stop" }],
-    ["unknown work item", { cwd: repo("main"), hook_event_name: "Stop" }],
   ])("exits 0 and flags on %s", (_, input) => {
     const r = run(input);
     expect(r.code).toBe(0);

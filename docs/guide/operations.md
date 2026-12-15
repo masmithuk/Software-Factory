@@ -20,12 +20,19 @@ On a Pro or Max plan this comes out of your plan's allowance, not a separate bil
 
 | Where | What's counted | What happens at the cap |
 |---|---|---|
-| Your machine | Sessions on a branch with the ticket number, from a log in your home folder | Claude can't start or resume subagents, or run skills. **Your main session isn't stopped**, so keep an eye on it |
-| CI | Reviews, from comments the factory leaves on the ticket. Don't edit or delete them | The review doesn't run, and the PR comment says why |
+| Your machine | Sessions, towards the ticket you chose with [`work-item set`](using-the-factory.md#2-build-it), from a log in your home folder. With no ticket, they share one total, shown as `#0` | Claude can't start or resume subagents, or run skills. **Your main session isn't stopped**, so keep an eye on it |
+| CI | Reviews, from comments the factory leaves on the ticket the PR is [linked to](using-the-factory.md#3-open-a-pr), or on the PR if it isn't linked. Don't edit or delete them | The review doesn't run, and the PR comment says why |
 
 **To spend less:** keep tickets small, use a fresh session for each one, get the checks green before asking for a review, and batch your fixes into one push before asking again. A PR whose review prompt is over 300,000 bytes isn't reviewed at all: split it.
 
 **If you hit the cap,** the ticket is usually too big. Split it. Raising the cap is a config change, in a PR. On your machine it counts once it's merged and you've run `git fetch origin`: your working copy is ignored.
+
+**If work with no ticket hits the cap,** set a ticket. To start that total again, take the `#0` lines out of the log yourself, in your own terminal:
+
+```sh
+log=$(ls ~/.software-factory/projects/"$(basename "$APP")"-*/usage.jsonl)   # must be one file
+jq -c 'select(.work_item != "#0")' "$log" > "$log.new" && mv "$log.new" "$log"
+```
 
 ## When tokens run out
 
@@ -63,7 +70,7 @@ It never switches to another model to get round a limit.
 **Good to know:**
 
 - If you pushed to the PR while it was paused, the old review isn't run. Add `factory:review` again.
-- A PR with no `Closes #…` line has no ticket to pause, so it can't carry on by itself. Add `factory:review` again after the reset.
+- A PR that isn't [linked to a ticket](using-the-factory.md#3-open-a-pr) has no ticket to pause, so it can't carry on by itself. Add `factory:review` again after the reset.
 - The hourly check uses a few seconds of GitHub Actions time when nothing is paused. GitHub rounds each run up to a minute, which counts towards your allowance in a private repo. To check less often, change the `cron` line in `factory-resume.yml`.
 - GitHub turns off scheduled workflows in a public repo after 60 days with no activity. If that happens, turn it back on in the **Actions** tab.
 
@@ -115,8 +122,10 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 
 | You see | Why | Fix |
 |---|---|---|
-| `FACTORY_REF … is not a factory release that passed the live eval` | That version was never released | Use one from `gh release list --repo masmithuk/software-factory --exclude-drafts --exclude-pre-releases`. If there are none, a maintainer needs to [release one](#release-a-new-factory-version) |
-| `.claude/settings.json pins the factory plugin to …, but FACTORY_REF is …` | The two versions differ | Make them the same, in `factory-resolve.yml` and `factory-resume.yml` too |
+| `FACTORY_REF … is not a factory release that passed the live eval` | That version was never released, or its release has no signed proof that the release workflow made it | Use one from `gh release list --repo masmithuk/software-factory --exclude-drafts --exclude-pre-releases`. If there are none, a maintainer needs to [release one](#release-a-new-factory-version) |
+| `.claude/settings.json pins the factory plugin to …, but FACTORY_REF is …` | The two versions differ | Make them the same, in `factory-resolve.yml`, `factory-resume.yml` and `factory-link.yml` too |
+| `.claude/settings.json names the factory repo in … a form that can not be pinned`, or `enables factory-core…` | The factory plugin comes from somewhere that can't be compared with the version | Use the template's `extraKnownMarketplaces` block: source `github`, with `repo` and `ref` |
+| `This PR is not linked to a ticket` | Just a notice. The PR counts under its own number | [Link it](using-the-factory.md#3-open-a-pr) if it has a ticket |
 | `No verified results from trusted-scans` | An earlier job failed, so there was nothing to trust | Open `gate-inputs` and `trusted-scans`, and fix the first red one |
 | A check is `error` with `output is not JSON` | The tool isn't installed, or didn't print its report in the format expected | Fix the command or turn the check off: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
 | `lint` or `unit-tests` reports files in `.factory-tool/`, or far more tests than you have | Your tool is checking the factory's own code | Make it skip that folder: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
@@ -137,6 +146,8 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 | **Factory review: not run**, cost cap | See [Costs and caps](#costs-and-caps) |
 | **Factory review: paused** | See [When tokens run out](#when-tokens-run-out) |
 | The comment on a paused ticket says the run could not be started again | Add `factory:review` to the PR |
+| **Factory review: not run**, cannot tell which ticket | The description and the link disagree: correct one. To change the link, delete the factory's comment on the PR and [link it again](using-the-factory.md#3-open-a-pr) |
+| `factory comment … was edited by …` | Someone changed one of the factory's records, so it isn't trusted. Look at the comment's edit history. If the change was harmless, delete the comment, knowing what it held is lost |
 | **Factory review: could not be read** | The reply didn't make sense, so it was thrown away. Add the label again |
 | `Review not recorded on the work item` or "no stored state" in the log | Expected for now. The review itself still counts |
 
@@ -161,7 +172,7 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 ## Update the factory version in your repo
 
 1. Read the release notes: `gh release view <version> --repo masmithuk/software-factory`.
-2. On a branch, set the new version in `.claude/settings.json`, `factory.yml`, `factory-resolve.yml` and `factory-resume.yml`. [Step 3 of setup](getting-started.md#3-copy-the-files-into-your-repo) has the commands. Do it yourself: agents can't edit these.
+2. On a branch, set the new version in `.claude/settings.json`, `factory.yml`, `factory-resolve.yml`, `factory-resume.yml` and `factory-link.yml`. [Step 3 of setup](getting-started.md#3-copy-the-files-into-your-repo) has the commands. Do it yourself: agents can't edit these.
 3. Get the new templates: clone the new version as in [step 2](getting-started.md#2-pick-a-release-and-get-the-factory), into a new folder. Compare its `templates/` with your files, and bring over anything new. Keep your `# per-repo` lines.
 4. Open a PR, get it green and merge it. It's high risk, so [sign it off](using-the-factory.md#what-the-risk-tier-means-for-you).
 5. Everyone then repeats [step 8](getting-started.md#8-install-the-plugin) with the new version and starts a new session.
@@ -179,7 +190,7 @@ A version can only be used once it has passed the **live eval**: a real reviewer
    - `.claude-plugin/marketplace.json` (three places)
    - both `plugins/*/.claude-plugin/plugin.json` files
    - `FACTORY_VERSION` in `orchestrator/src/index.ts`
-   - the pins in `templates/`: `.claude/settings.json`, `factory.yml`, `factory-resolve.yml` and `factory-resume.yml`
+   - the pins in `templates/`: `.claude/settings.json`, `factory.yml`, `factory-resolve.yml`, `factory-resume.yml` and `factory-link.yml`
 
    Run `npm run check`, then merge. For the first release, v0.1.0, these are already set.
 3. **Try the free eval first:** `npm ci && npm ci --prefix demo-app && npm run eval -w evals`. It replays recorded reviews, so it uses no tokens.
@@ -188,6 +199,10 @@ A version can only be used once it has passed the **live eval**: a real reviewer
    gh workflow run release.yml --repo masmithuk/software-factory --ref main -f version=v0.1.0
    gh run watch --repo masmithuk/software-factory
    ```
-5. **Check it:** `gh release view v0.1.0 --repo masmithuk/software-factory` should list `evals-latest.json`.
+5. **Check it:** `gh release view v0.1.0 --repo masmithuk/software-factory` should list `evals-latest.json`. Then check its signed proof:
+   ```sh
+   gh release download v0.1.0 --repo masmithuk/software-factory --pattern evals-latest.json
+   gh attestation verify evals-latest.json --repo masmithuk/software-factory --signer-workflow masmithuk/software-factory/.github/workflows/release.yml --source-ref refs/heads/main
+   ```
 
 If the eval fails, no tag is made. Download the `release-eval` file from the run to see what was missed, fix that in a PR, and run it again with the same number. Don't lower the bar to get a release out.

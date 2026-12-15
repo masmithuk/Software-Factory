@@ -1,6 +1,6 @@
 # 0015. CI trust boundary: the PR under test is data, never part of the gate
 
-Date: 2026-12-14 · Status: Accepted
+Date: 2026-12-14 · Status: Accepted (work item and records updated by #157, #163, ADR 0018)
 
 ## Context
 The re-review of #99–#104 for #57 found four ways a PR could still shape the gate that judges it:
@@ -60,8 +60,8 @@ ignore them; they make a PR high risk instead.
 Committing a usage log now fails `Never-paths`, like work-item state. In CI the cap counts CI runs only:
 runs on a developer's machine stay in that machine's log, which CI has never been able to see. A run whose
 reply is lost (killed, timed out) is recorded as `usage_unknown` with 0 tokens, so the total is a lower bound.
-Not covered here: the work item comes from `Closes #n` in the PR body, so whoever can edit the body can point
-the review at an item with no spend. `factory-resolve.yml` keeps `STATE_STORE: file`; it runs on issue events
+The work item used to come from `Closes #n` in the PR body, so whoever could edit the body could choose it. It now
+comes from the link the factory recorded on the PR (#163, ADR 0018). `factory-resolve.yml` keeps `STATE_STORE: file`; it runs on issue events
 from the default branch, never on a PR head.
 Tests: `orchestrator/test/ci-trusted-records.test.ts` runs the real review job against a fake comment API;
 `orchestrator/test/ci-trust-boundary.test.ts` runs the workflow's real step scripts in a small

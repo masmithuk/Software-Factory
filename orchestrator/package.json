@@ -23,7 +23,9 @@
     "explain": "npm run build && node dist/src/bin/explain.js",
     "review": "npm run build && node dist/src/bin/review.js",
     "resolve": "npm run build && node dist/src/bin/resolve.js",
-    "pause": "npm run build && node dist/src/bin/pause.js"
+    "pause": "npm run build && node dist/src/bin/pause.js",
+    "pr-link": "npm run build && node dist/src/bin/pr-link.js",
+    "work-item": "npm run build && node dist/src/bin/work-item.js"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

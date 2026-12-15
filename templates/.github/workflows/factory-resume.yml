@@ -66,9 +66,12 @@ jobs:
           persist-credentials: false
 
       # A pin must be a factory release (#118): a vX.Y.Z tag whose GitHub Release the factory's release
-      # workflow made, with the live-eval report attached, or the commit SHA of one. A tag alone proves
-      # nothing. The plugin pin in .claude/settings.json must be the same ref, or agents run unchecked code.
+      # workflow made, or the commit SHA of one. A name proves nothing, so the eval report's signed build
+      # provenance must show that release.yml on main made it from this exact commit (#146, ADR 0018).
+      # Later steps check out that commit, not the tag. Every plugin marketplace in .claude/settings.json is
+      # compared with the pin too, however its source is written (#147), or agents run unchecked code.
       - name: Check the factory pin is a release
+        id: pin
         if: env.FACTORY_REPO != github.repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,29 +88,63 @@ jobs:
             release=$(gh api "repos/$FACTORY_REPO/releases/tags/$tag" 2> /dev/null) || continue
             jq -e '(.draft | not) and (.prerelease | not) and .author.login == "github-actions[bot]"
               and any(.assets[]; .name == "evals-latest.json")' <<< "$release" > /dev/null || continue
-            sha=$(gh api "repos/$FACTORY_REPO/commits/$tag" 2> /dev/null | jq -r .sha) || continue
-            if [ "$FACTORY_REF" = "$tag" ] || [ "$FACTORY_REF" = "$sha" ]; then pinned="$tag"; break; fi
+            sha=$(gh api "repos/$FACTORY_REPO/commits/tags/$tag" 2> /dev/null | jq -r .sha) || continue
+            if [ "$FACTORY_REF" != "$tag" ] && [ "$FACTORY_REF" != "$sha" ]; then continue; fi
+            report=$(mktemp -d)
+            gh release download "$tag" --repo "$FACTORY_REPO" --pattern evals-latest.json --dir "$report" || continue
+            gh attestation verify "$report/evals-latest.json" --repo "$FACTORY_REPO" \
+              --signer-workflow "$FACTORY_REPO/.github/workflows/release.yml" --source-ref refs/heads/main \
+              --source-digest "$sha" --signer-digest "$sha" --deny-self-hosted-runners || continue
+            pinned="$tag"; break
           done
           if [ -z "$pinned" ]; then
-            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (no GitHub Release made by the release workflow with evals-latest.json). Pin a released version."; exit 1
+            echo "::error::FACTORY_REF $FACTORY_REF is not a factory release that passed the live eval (it needs a GitHub Release whose evals-latest.json has build provenance from release.yml on main for that commit). Pin a released version."; exit 1
           fi
-          if [ -f .claude/settings.json ]; then
-            refs=$(jq -r --arg repo "$FACTORY_REPO" '.extraKnownMarketplaces // {} | .[] | .source
-              | select((.repo // "" | ascii_downcase) == ($repo | ascii_downcase)) | .ref // "(none)"' .claude/settings.json)
-            for ref in $refs; do
-              if [ "$ref" != "$FACTORY_REF" ]; then
-                echo "::error::.claude/settings.json pins the factory plugin to $ref, but FACTORY_REF is $FACTORY_REF. Pin both to the same release."; exit 1
-              fi
-            done
+          settings=.claude/settings.json
+          if [ -L "$settings" ]; then
+            echo "::error::$settings is a link, so the plugin pin can't be checked. Commit it as a file."; exit 1
           fi
-          echo "Factory pin $FACTORY_REF is release $pinned."
+          if [ -f "$settings" ]; then
+            problems=$(jq -r --arg repo "$FACTORY_REPO" --arg ref "$FACTORY_REF" --arg sha "$sha" '
+              ($repo | ascii_downcase) as $factory
+              # Any text that names the factory repo, with every separator read as "/".
+              | def names_factory: [.. | strings | "/" + (ascii_downcase | gsub("[^a-z0-9._%-]+"; "/")) + "/"]
+                  | any(contains("/" + $factory + "/") or contains("/" + $factory + ".git/"));
+              def is_factory: if type != "object" then false
+                elif .source == "github" then (.repo | type) == "string" and (.repo | ascii_downcase) == $factory
+                elif .source == "git" then (.url | type) == "string" and (.url | ascii_downcase | rtrimstr("/") | rtrimstr(".git")) as $url
+                  | any("https://github.com/", "ssh://git@github.com/", "git@github.com:"; . + $factory == $url)
+                else false end;
+              def unclear: [.source?.url?, .source?.repo? | strings] | any(test("%|/[.]{1,2}/"));
+              (.extraKnownMarketplaces // {}) as $markets
+              | ($markets | to_entries[] | .key as $name | .value
+                | if (.source | is_factory) then
+                    if .source.ref != $ref then "pins the factory plugin to \(.source.ref // "(none)") in marketplace \($name), but FACTORY_REF is \($ref). Pin both to the same release."
+                    elif (.source.sha // $sha) != $sha then "pins marketplace \($name) to a commit that is not release \($ref)."
+                    else empty end
+                  elif unclear then "gives marketplace \($name) an address that can not be compared with the pin. Write it plainly."
+                  elif names_factory then "names the factory repo in marketplace \($name) in a form that can not be pinned. Use source github, repo and ref."
+                  else empty end),
+                ((.enabledPlugins // {}) | to_entries[] | select(.value != false) | .key
+                | select(ascii_downcase | test("^factory-(core|enterprise)(@|$)"))
+                | (split("@")[1:] | join("@")) as $name
+                | select($markets[$name].source | is_factory | not)
+                | "enables \(.), but marketplace \($name) is not the factory repo at the pinned release.")
+            ' "$settings")
+            if [ -n "$problems" ]; then
+              while IFS= read -r problem; do echo "::error::$settings $problem"; done <<< "$problems"
+              exit 1
+            fi
+          fi
+          echo "factory-sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Factory pin $FACTORY_REF is release $pinned, commit $sha."
 
       - name: Get the factory
         if: env.IDLE != '1' && env.FACTORY_REPO != github.repository
         uses: actions/checkout@v4
         with:
           repository: ${{ env.FACTORY_REPO }}
-          ref: ${{ env.FACTORY_REF }}
+          ref: ${{ steps.pin.outputs.factory-sha }}
           path: .factory-tool
           persist-credentials: false
 

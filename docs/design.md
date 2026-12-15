@@ -182,7 +182,7 @@ Layer 1 — hooks (deterministic, a first line of defence). They run before ever
 Layer 2 — clearance rule:
 - Test data must be synthetic (seeded generators) and live in marked fixture folders (e.g. `fixtures/synthetic/` containing a `.synthetic` marker). A marker only counts once it is on the default branch; one that exists only in the working copy is ignored.
 - Fixture emails use a reserved domain or `data_guard.synthetic_email_domain` from `.factory/config.yml`: a subdomain the org owns, with a null MX record (RFC 7505), never a domain someone else could register. The guard does not exempt it, so positive fixtures still trip it; a test fails on any other fixture email domain (#105).
-- Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR. The guard reads it from the default branch (`refs/remotes/origin/HEAD`, else `refs/remotes/origin/main`, fully qualified so a local tag or branch can't shadow them), never the working copy, and ignores replace objects. Those refs live in `.git/`: the sandbox (layer 0) is what keeps agents from moving them. git-safety and protected-paths also block the commands and paths they can see (`update-ref`, `symbolic-ref` writes, `replace`, `remote add/set-url/set-head/...`, writes under `.git/`), but text matching alone can be got round. Format:
+- Data is only treated as cleared via a committed declaration file (`.factory/data-clearance.yml`) approved through a reviewed PR. The guard reads it from one exact commit, the one the default branch names (`refs/remotes/origin/HEAD`, else `refs/remotes/origin/main`, fully qualified so a local tag or branch can't shadow them), and checks every object it reads against its id ([ADR 0018](decisions/0018-trust-by-content-not-name.md)). It never uses the working copy or a second ref, and ignores replace objects. Those refs live in `.git/`: the sandbox (layer 0) is what keeps agents from moving them. git-safety and protected-paths also block the commands and paths they can see (`update-ref`, `symbolic-ref` writes, `replace`, `remote add/set-url/set-head/...`, writes under `.git/`), but text matching alone can be got round. Format:
   ```yaml
   cleared:
     - path: "seed/**"          # glob, repo-relative
@@ -300,7 +300,7 @@ App repos only hold repo-specific config: CLAUDE.md, `.claude/settings.json` (pi
 ## 13. Releasing the factory
 
 - Semantic versioning; tagged releases; app repos pin a version.
-- A `v*` tag exists only for a commit that passed the live eval: the release workflow creates the tag and the Release together, and a tag ruleset stops anyone moving or deleting `v*` tags. App CI refuses a pin with no Release made by that workflow (#118). Once the repo is in an org, the ruleset also restricts tag creation to GitHub Actions.
+- A `v*` tag exists only for a commit that passed the live eval: the release workflow creates the tag and the Release together, and a tag ruleset stops anyone moving or deleting `v*` tags. App CI refuses a pin unless signed build provenance shows that workflow made it, on `main`, for that commit (#118, #146, ADR 0018). Once the repo is in an org, the ruleset also restricts tag creation to GitHub Actions.
 - A change to skills, rules or hooks must pass the evals against the demo app before release.
 - Agents may draft factory changes; a human approves every rule, hook or skill change.
 - The gate a change has to pass is never supplied by that change (ADR 0015).

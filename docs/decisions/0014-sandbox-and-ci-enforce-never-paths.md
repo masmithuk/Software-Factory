@@ -1,6 +1,6 @@
 # 0014. The OS sandbox and CI enforce the never-paths; hooks are a first line only
 
-Date: 2026-12-14 · Status: Accepted (#115; amends ADR 0004 and ADR 0011; preflight and the cost cap's inputs updated by #142, #145, ADR 0016)
+Date: 2026-12-14 · Status: Accepted (#115; amends ADR 0004 and ADR 0011; preflight and the cost cap's inputs updated by #142, #145, ADR 0016; clearance reads by #140, ADR 0018)
 
 ## Context
 The data guard trusts origin's remote-tracking refs (`refs/remotes/origin/HEAD`, else `.../main`) for the clearance file and `.synthetic` markers (design §8, layer 2). Those refs live in `.git/`. #88, #89 and #94 were fixed by matching command text: git-safety blocks the git verbs that move refs, and protected-paths and the data guard block shell words that name or glob a protected file.
@@ -8,6 +8,8 @@ The data guard trusts origin's remote-tracking refs (`refs/remotes/origin/HEAD`,
 #115 showed that this can't be made complete. An interpreter one-liner (`node -e`, `python -c`, `perl`), a script written to disk and then run, or `sh -c "$(printf …)"` builds the paths and the git calls at run time. All four PreToolUse hooks allowed a one-liner that committed a "clear everything" clearance and wrote its SHA over `refs/remotes/origin/HEAD`. The same approach emptied the guard log, raised the tier file and could write any never-path. Design §8 said layer 1 "cannot be bypassed by agents"; that was wrong.
 
 The trust anchors have to be something an agent's process can't write.
+
+Denying the refs is not enough by itself (#140). Agents commit, so they can write git's object store, and a ref only names a commit. The guard therefore checks everything it reads against the ids, down from that commit (ADR 0016, 0018).
 
 ## Decision
 Three layers, each covering what the one before can't:

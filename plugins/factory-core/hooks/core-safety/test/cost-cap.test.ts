@@ -42,7 +42,6 @@ function run(input: Partial<HookInput>, repo: Repo) {
     { cwd: ROOT, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { subagent_type: "fixer", prompt: "…" }, ...input },
     {
       readFile: (p) => files[p],
-      isDir: (p) => p === `${ROOT}/.git`,
       projectDir: () => ROOT,
       usageLogFile: () => "/home/log",
       trustedConfig: () => repo.config,
@@ -60,12 +59,12 @@ describe("the monthly budget (#138)", () => {
   const NOW = () => new Date("2026-12-15T09:30:00Z");
   const go = (config: string, rows: unknown[]) => {
     const files: Record<string, string> = {
-      "/home/log": jsonl(rows), [`${ROOT}/.git/HEAD`]: "ref: refs/heads/feat/116-x\n",
+      "/home/log": jsonl(rows), [`${ROOT}/.factory/state/work-item.json`]: JSON.stringify({ id: ITEM }),
     };
     return costCap(
       { cwd: ROOT, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { subagent_type: "fixer" } },
       {
-        readFile: (p) => files[p], isDir: (p) => p === `${ROOT}/.git`, now: NOW,
+        readFile: (p) => files[p], now: NOW,
         projectDir: () => ROOT, usageLogFile: () => "/home/log", trustedConfig: () => config,
       },
     );
@@ -178,9 +177,10 @@ describe("cost-cap boundaries", () => {
     expect(run({}, at(199_999)).decision).toBe("allow");
   });
 
-  it("variant: finds the work item from the branch name when the orchestrator file is absent", () => {
-    const r = run({}, { config: CAP_200K, branch: "feat/116-cost-cap", log: jsonl([hookRow(ITEM, 250_000)]) });
-    expect(r.decision).toBe("block");
+  it("variant: with no orchestrator file, counts the shared no-ticket total, not the branch's ticket (#160)", () => {
+    const at = (id: string) => run({}, { config: CAP_200K, branch: "feat/116-cost-cap", log: jsonl([hookRow(id, 250_000)]) });
+    expect(at("#0").decision).toBe("block");
+    expect(at(ITEM).decision).toBe("allow");
   });
 
   it("counts only this work item's rows, and leaves cache reads out (same as the orchestrator)", () => {
@@ -215,7 +215,7 @@ describe("cost-cap fails closed", () => {
     }
   });
 
-  it("allows when no work item is active: there is no cap to count against", () => {
+  it("with no work item, another ticket's spend is not counted", () => {
     expect(run({}, { config: CAP_200K, branch: "docs/topic", log: jsonl([hookRow(ITEM, 999_999)]) }).decision).toBe("allow");
   });
 

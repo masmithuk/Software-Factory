@@ -177,7 +177,8 @@ describe("usage-recorder hook rows (#52)", () => {
 
   it.each(["session.jsonl", "no-usage.jsonl"])("rows the compiled hook writes for %s pass the usage-entry contract", async (fixture) => {
     await mkdir(join(dir, ".git"));
-    await writeFile(join(dir, ".git/HEAD"), "ref: refs/heads/feat/52-record-usage\n");
+    await mkdir(join(dir, ".factory/state"), { recursive: true });
+    await writeFile(join(dir, ".factory/state/work-item.json"), '{"id":"#52"}');
     const r = spawnSync("node", [join(hookDir, "dist/bin/record-usage.js")], {
       input: JSON.stringify({ session_id: fixture, cwd: dir, hook_event_name: "Stop", transcript_path: join(hookDir, "test/fixtures", fixture) }),
       encoding: "utf8",

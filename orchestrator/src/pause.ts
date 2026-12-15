@@ -8,7 +8,7 @@ import type { UsageEntry, WorkItemId } from "./contracts.js";
 import { BLOCKED_LABEL } from "./escalation.js";
 import type { IssuesApi } from "./github-issues.js";
 import { refuseActor, type IssuesEvent, type PermissionLookup, type ResolveOptions } from "./issue-resolution.js";
-import type { IssueComment } from "./issue-state.js";
+import { trustedCommentFilter } from "./issue-state.js";
 import { newWorkItem, transition, type PauseCause, type WorkEvent, type WorkItem, type WorkState } from "./state.js";
 import type { StateStore } from "./store.js";
 import { cappedTokens, workItemTokens } from "./usage.js";
@@ -26,8 +26,8 @@ const REJECTED_MARKER = "<!-- factory:resume-rejected -->";
 export interface PauseDeps {
   store: StateStore;
   usage: UsageStore;
-  /** Whether a comment was written by one of the factory's own accounts (ADR 0013). */
-  isTrusted: (c: IssueComment) => boolean;
+  /** The factory's own accounts (ADR 0013). */
+  trustedAuthors: readonly string[];
   github: IssuesApi;
   config: FactoryConfig;
   now: Date;
@@ -146,7 +146,7 @@ function resumedComment(item: WorkItem, restart: Restart, timeZone: string): str
 
 /** Write the item's one pause comment: edit ours if there is one, else add it. */
 async function putPauseComment(id: WorkItemId, body: string, d: PauseDeps): Promise<void> {
-  const ours = (await d.github.list(num(id))).find((c) => d.isTrusted(c) && (c.body ?? "").trimStart().startsWith(PAUSE_MARKER));
+  const ours = (await d.github.list(num(id))).find((c) => trustedCommentFilter(d.trustedAuthors)(c) && (c.body ?? "").trimStart().startsWith(PAUSE_MARKER));
   if (ours) await d.github.update(ours.id, body);
   else await d.github.create(num(id), body);
 }
@@ -221,9 +221,9 @@ export async function pauseItem(id: WorkItemId, limit: PauseLimit, stopped: Stop
 // ---- carrying on ----
 
 /** This month's budget, or undefined when none is set. Throws if the spend can't be read. */
-export async function currentBudget(d: Pick<PauseDeps, "github" | "isTrusted" | "config" | "now">): Promise<BudgetCheck | undefined> {
+export async function currentBudget(d: Pick<PauseDeps, "github" | "trustedAuthors" | "config" | "now">): Promise<BudgetCheck | undefined> {
   if (d.config.budget.monthly_tokens === null) return undefined;
-  return checkBudget(await repoUsage(d.github, d.isTrusted, budgetPeriod(d.now).start), d.config, d.now);
+  return checkBudget(await repoUsage(d.github, d.trustedAuthors, budgetPeriod(d.now).start), d.config, d.now);
 }
 
 /** Start the stopped run again, unless the PR has moved on: a review of old code helps nobody. */
@@ -355,7 +355,7 @@ export async function updateStatus(d: PauseDeps): Promise<StatusResult> {
   }
   const budget = await currentBudget(d);
   const existing = (await d.github.listByLabel(STATUS_LABEL))
-    .filter((i) => i.body.startsWith(STATUS_MARKER) && d.isTrusted({ id: 0, user: i.user }))
+    .filter((i) => i.body.startsWith(STATUS_MARKER) && trustedCommentFilter(d.trustedAuthors)({ id: 0, user: i.user }))
     .sort((a, b) => a.number - b.number)[0];
   if (!existing && !rows.length && !budget?.warn) return { outcome: "nothing-to-report" };
 
@@ -385,7 +385,7 @@ export async function updateStatus(d: PauseDeps): Promise<StatusResult> {
   if (budget?.warn) {
     // Editing the issue notifies nobody, so the warning is a comment: once a month.
     const marker = `<!-- factory-budget-warning ${budget.period} -->`;
-    const said = (await d.github.list(number)).some((c) => d.isTrusted(c) && (c.body ?? "").startsWith(marker));
+    const said = (await d.github.list(number)).some((c) => trustedCommentFilter(d.trustedAuthors)(c) && (c.body ?? "").startsWith(marker));
     if (!said) {
       await d.github.create(number, [
         marker,

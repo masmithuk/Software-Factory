@@ -37,6 +37,9 @@ const temp = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 
 // ---- #112: the secret scan's own config can't come from the PR ---------------------------------------
 
+/** GitHub can't be reached: the PR's work item is then in doubt, which stops a review but never changes the checks (#163). */
+const NO_GITHUB = { GITHUB_API_URL: "http://127.0.0.1:9" };
+
 describe("#112: the PR can't switch its own secret scan off", () => {
   const scanned = (files: Record<string, string>) => {
     const dir = temp("factory-gitleaks-");
@@ -371,7 +374,8 @@ describe.skipIf(!canEmulate)("#113: PR code never runs in a job that produces th
       baseRepo: gitRepo({ "demo-app/.factory/config.yml": ONLY_SECRET_SCAN, ".factory/config.yml": "" }),
       factory,
       stubs: tools,
-      env: { GITLEAKS_SHA256: sha256(GITLEAKS_BYTES), FACTORY_REPO: "example-org/example-app" },
+      env: { GITLEAKS_SHA256: sha256(GITLEAKS_BYTES), FACTORY_REPO: "example-org/example-app", ...NO_GITHUB },
+      secrets: { GITHUB_TOKEN: "synthetic-token" },
       skipJobs: ["review"],
       ...extra,
     });
@@ -541,7 +545,8 @@ describe.skipIf(!canEmulate)("#117: the base branch's config is read whatever AP
       baseRepo: gitRepo({ [`${prefix}.factory/config.yml`]: ONLY_SECRET_SCAN }),
       factory,
       stubs: tools,
-      env: { GITLEAKS_SHA256: sha256(GITLEAKS_BYTES), APP_DIR: appDir, FACTORY_REPO: "example-org/example-app" },
+      env: { GITLEAKS_SHA256: sha256(GITLEAKS_BYTES), APP_DIR: appDir, FACTORY_REPO: "example-org/example-app", ...NO_GITHUB },
+      secrets: { GITHUB_TOKEN: "synthetic-token" },
       skipJobs: ["review"],
     });
     const out = r.steps.map((s) => `[${s.job}] ${s.step}: ${s.code}\n${s.out.slice(-400)}`).join("\n");

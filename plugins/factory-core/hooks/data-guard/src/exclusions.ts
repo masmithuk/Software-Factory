@@ -2,9 +2,11 @@
 // 1. Paths inside a folder that holds a `.synthetic` marker which is also on the default branch.
 //    A marker that exists only locally is an agent's self-claim and is ignored (#89).
 // 2. Paths listed in `.factory/data-clearance.yml` *as it is on the default branch*.
-// "The default branch" is origin's remote-tracking refs, fully qualified
-// (refs/remotes/origin/HEAD, else refs/remotes/origin/main), so a local tag or branch named
-// `origin/main` cannot shadow them (#88). git-safety stops agents moving those refs.
+// "The default branch" is one exact commit: the one origin's remote-tracking ref names
+// (refs/remotes/origin/HEAD, else refs/remotes/origin/main; trusted-file.ts). The refs are fully
+// qualified, so a local tag or branch named `origin/main` cannot shadow them (#88), and nothing is
+// taken from a second ref when that commit lacks the file or can't be verified (#140).
+// git-safety stops agents moving those refs.
 // The working copy is ignored, so only a reviewed, merged PR can clear data.
 // Those refs live in .git/, which any process the agent starts could write: the OS sandbox makes
 // them read-only to agents (ADR 0014). Replace objects are ignored, so `git replace` can't make
@@ -14,12 +16,11 @@
 
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { readAtRef } from "./trusted-file.js";
+import { readTrusted } from "./trusted-file.js";
 
 export const MARKER = ".synthetic";
 export const CLEARANCE_FILE = ".factory/data-clearance.yml";
 export const LOG_FILE = ".factory/data-guard.log";
-export const DEFAULT_REFS = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"];
 
 /**
  * Where a path really leads: symlinks in the existing part of it resolved, the missing tail kept
@@ -67,7 +68,7 @@ export function inSyntheticFolder(root: string, file: string, show: GitShow = gi
   while (dir.startsWith(rootAbs)) {
     const marker = join(dir, MARKER);
     const rel = toRepoPath(root, marker);
-    if (rel !== null && existsSync(marker) && DEFAULT_REFS.some((ref) => show(root, ref, rel) !== null)) return true;
+    if (rel !== null && existsSync(marker) && show(root, rel) !== null) return true;
     if (dir === rootAbs) break;
     dir = dirname(dir);
   }
@@ -102,23 +103,21 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${re}$`);
 }
 
-export type GitShow = (root: string, ref: string, path: string) => string | null;
+/** A file as it is in the default branch's commit. */
+export type GitShow = (root: string, path: string) => string | null;
 
 /** Null when the file isn't there or can't be trusted: then nothing is cleared. */
-export const gitShow: GitShow = (root, ref, path) => {
+export const gitShow: GitShow = (root, path) => {
   try {
-    return readAtRef(root, ref, path) ?? null;
+    return readTrusted(root, path) ?? null;
   } catch {
     return null;
   }
 };
 
 export function clearedGlobs(root: string, show: GitShow = gitShow): string[] {
-  for (const ref of DEFAULT_REFS) {
-    const content = show(root, ref, CLEARANCE_FILE);
-    if (content !== null) return parseClearance(content);
-  }
-  return [];
+  const content = show(root, CLEARANCE_FILE);
+  return content === null ? [] : parseClearance(content);
 }
 
 export function isCleared(root: string, file: string, globs: string[]): boolean {

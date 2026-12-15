@@ -56,8 +56,8 @@ export function writeLog(r: Repo, text: string): void {
   writeFileSync(usageLog(r), text);
 }
 
-/** A clone with `config` merged on origin's default branch, on `branch`, and its own home folder. */
-export function makeRepo(opts: { config?: string | null; branch?: string; spent?: number; origin?: boolean } = {}): Repo {
+/** A clone with `config` merged on origin's default branch, on `branch`, with work item #7 set (null: none) and its own home folder. */
+export function makeRepo(opts: { config?: string | null; branch?: string; workItem?: string | null; spent?: number; origin?: boolean } = {}): Repo {
   // Letters only: a random name with digits can look like a postcode to the data guard.
   const letters = Array.from(randomBytes(12), (b) => String.fromCharCode(97 + (b % 26))).join("");
   const base = join(realpathSync(tmpdir()), `guards-${letters}`);
@@ -79,6 +79,7 @@ export function makeRepo(opts: { config?: string | null; branch?: string; spent?
   git("commit", "-q", "-m", "init");
   if (opts.origin !== false) git("update-ref", "refs/remotes/origin/main", "HEAD");
   git("checkout", "-q", "-b", opts.branch ?? "feat/7-x");
+  if (opts.workItem !== null) writeFileSync(join(root, ".factory/state/work-item.json"), JSON.stringify({ id: opts.workItem ?? "#7" }));
   const r = { root, home, git };
   if (opts.spent !== undefined) writeLog(r, row("#7", opts.spent));
   return r;

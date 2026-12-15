@@ -1,12 +1,13 @@
 // The factory's own monthly token budget (#138). All data is synthetic.
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { budgetPeriod, checkBudget } from "../src/budget.js";
 import { DEFAULT_CONFIG, validateConfig, type FactoryConfig } from "../src/config.js";
 import type { UsageEntry } from "../src/contracts.js";
-import { assertUnderCap, USAGE_LOG } from "../src/usage.js";
+import { assertUnderCap } from "../src/usage.js";
+import { usageLogFile } from "../src/usage-log.js";
 
 const NOW = new Date("2026-12-15T09:30:00Z");
 const cfg = (monthly: number | null, warn = 80, cap = 200_000): FactoryConfig => ({
@@ -47,10 +48,15 @@ describe("checkBudget", () => {
 });
 
 describe("the pre-call check", () => {
+  afterEach(() => vi.unstubAllEnvs());
   async function check(rows: UsageEntry[], config: FactoryConfig) {
-    const dir = await mkdtemp(join(tmpdir(), "budget-"));
-    await mkdir(join(dir, ".factory"));
-    await writeFile(join(dir, USAGE_LOG), rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
+    const base = await mkdtemp(join(tmpdir(), "budget-"));
+    const dir = join(base, "repo");
+    await mkdir(dir);
+    await mkdir(join(base, "home"));
+    vi.stubEnv("HOME", join(base, "home")); // the usage log lives in the home folder (#142)
+    await mkdir(dirname(usageLogFile(dir)), { recursive: true });
+    await writeFile(usageLogFile(dir), rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
     return assertUnderCap(dir, "#7", config, NOW);
   }
 

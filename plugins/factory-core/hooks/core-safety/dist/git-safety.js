@@ -1,5 +1,6 @@
 // Git safety: block destructive git operations, bypassing hooks, and pushes/commits to protected branches.
 import { execFileSync } from "node:child_process";
+import { checkTool } from "./tools.js";
 import { allow, block, str } from "./types.js";
 export const PROTECTED_BRANCHES = ["main", "master"];
 /** Split a shell command into simple commands, each a list of words (quotes removed). */
@@ -162,9 +163,12 @@ const realDeps = {
     },
 };
 export function gitSafety(input, deps = realDeps) {
-    if (input.tool_name !== "Bash")
+    const call = checkTool(input.tool_name, input.tool_input);
+    if (!call.ok)
+        return block("git-safety", call.reason);
+    if (call.kind !== "shell")
         return allow;
-    const command = str(input.tool_input?.command) ?? "";
+    const command = str(call.input.command) ?? "";
     if (!/\bgit\b/.test(command))
         return allow;
     let branch;

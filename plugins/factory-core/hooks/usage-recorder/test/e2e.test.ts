@@ -5,16 +5,21 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { usageLogFile } from "../src/usage-log.js";
 
 const pkg = join(import.meta.dirname, "..");
 const pluginRoot = join(pkg, "../..");
 const fixtures = join(import.meta.dirname, "fixtures");
 
+// The log and the recorder's bookkeeping live in the home folder (#142).
+const home = mkdtempSync(join(tmpdir(), "usage-e2e-home-"));
+process.env.HOME = home;
+
 function run(input: unknown, opts: { dist?: string; env?: Record<string, string> } = {}) {
   const r = spawnSync("node", [join(opts.dist ?? join(pkg, "dist"), "bin/record-usage.js")], {
     input: typeof input === "string" ? input : JSON.stringify(input),
     encoding: "utf8",
-    env: { ...process.env, TMPDIR: mkdtempSync(join(tmpdir(), "usage-e2e-state-")), ...opts.env },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: "", ...opts.env },
   });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
@@ -26,7 +31,7 @@ function repo(branch = "feat/52-record-usage"): string {
   return root;
 }
 
-const log = (root: string) => readFileSync(join(root, ".factory/usage.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const log = (root: string) => readFileSync(usageLogFile(root), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
 describe("hooks.json", () => {
   const config = JSON.parse(readFileSync(join(pluginRoot, "hooks/hooks.json"), "utf8")) as {
@@ -71,8 +76,9 @@ describe("compiled hook over stdin", () => {
 
   it("exits 0 and flags when the log can't be written", () => {
     const root = repo();
-    writeFileSync(join(root, ".factory"), "a file where the folder should be");
-    const r = run({ session_id: "s3", cwd: root, hook_event_name: "Stop", transcript_path: join(fixtures, "session.jsonl") });
+    const HOME = mkdtempSync(join(tmpdir(), "usage-e2e-home-"));
+    writeFileSync(join(HOME, ".software-factory"), "a file where the folder should be");
+    const r = run({ session_id: "s3", cwd: root, hook_event_name: "Stop", transcript_path: join(fixtures, "session.jsonl") }, { env: { HOME } });
     expect(r.code).toBe(0);
     expect(r.stderr).toMatch(/\[factory:usage\] Hook failed to load or run/);
   });

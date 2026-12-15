@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
-import { planRows, writePlan, USAGE_LOG, type Deps, type IdStore, type StopInput } from "../src/record.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { planRows, writePlan, type Deps, type IdStore, type StopInput } from "../src/record.js";
+import { usageLogFile } from "../src/usage-log.js";
 import { currentBranch, workItemFromBranch, workItemFromFile, WORK_ITEM_FILE } from "../src/work-item.js";
 
 const fixtures = join(import.meta.dirname, "fixtures");
@@ -27,9 +28,12 @@ function repo(branch = "feat/52-record-usage", workItem?: unknown): string {
 let store: ReturnType<typeof memoryStore>;
 let deps: Deps;
 beforeEach(() => {
+  vi.stubEnv("HOME", mkdtempSync(join(tmpdir(), "usage-home-"))); // the log lives in the home folder
   store = memoryStore();
   deps = { now: () => NOW, store, readFile: (p) => readFileSync(p, "utf8"), env: {} };
 });
+
+afterEach(() => void vi.unstubAllEnvs());
 
 const stop = (cwd: string, extra: Partial<StopInput> = {}): StopInput => ({
   session_id: "s-test",
@@ -40,7 +44,7 @@ const stop = (cwd: string, extra: Partial<StopInput> = {}): StopInput => ({
 });
 
 const readLog = (root: string) =>
-  readFileSync(join(root, USAGE_LOG), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+  readFileSync(usageLogFile(root), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
 
 describe("planRows + writePlan", () => {
   it("writes the right usage rows for a sample transcript", () => {
@@ -155,6 +159,15 @@ describe("planRows + writePlan", () => {
     const root = repo();
     mkdirSync(join(root, "a/b"), { recursive: true });
     expect(planRows(stop(join(root, "a/b")), deps).root).toBe(root);
+  });
+});
+
+describe("which repo a run belongs to (#142)", () => {
+  it("is the session's project, not a repo the session moved into", () => {
+    const project = repo("feat/7-x");
+    const plan = planRows(stop(repo("feat/9-y")), { ...deps, env: { CLAUDE_PROJECT_DIR: project } });
+    expect(plan.root).toBe(project);
+    expect(plan.rows[0]?.work_item).toBe("#7");
   });
 });
 

@@ -9,7 +9,7 @@ coverage/
 # Compiled hook dist/ is committed so plugins run without a build (ADR 0012)
 !plugins/*/hooks/*/dist/
 
-# Runtime usage log (#16): written by each run, never committed
+# Usage log (#16): now outside the repo (ADR 0016); older clones may still have one here, never committed
 **/.factory/usage.jsonl
 
 # Local work-item state (#98): CI keeps state on the work item's issue instead (ADR 0013)

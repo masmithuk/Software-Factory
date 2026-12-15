@@ -11,11 +11,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { stringify as toYaml } from "yaml";
 import { DEFAULT_CONFIG, parseConfig } from "../src/config.js";
 import type { CheckResults } from "../src/contracts.js";
 import { computeRisk } from "../src/risk.js";
+import { usageLogFile } from "../src/usage-log.js";
 import { checksGreen, DEFAULT_CHECKS, mergeCheckResults, runChecks, TRUSTED_CHECK_KINDS } from "../src/checks.js";
 import {
   buildFactory, cleanup, gitRepo, loadWorkflow, runWorkflow, stub, type RunResult, type Step, type Workflow,
@@ -249,23 +250,33 @@ describe.skipIf(!hasGit)("#114: review.js and usage.js use the trusted config th
     expect(r.status).not.toBe(0);
   });
 
-  it("variant: the cost cap comes from --config, not from a PR that raises caps.max_tokens_per_task", () => {
-    const dir = temp("factory-usage-");
-    mkdirSync(join(dir, ".factory"));
-    writeFileSync(join(dir, ".factory/config.yml"), toYaml({ caps: { max_tokens_per_task: 999_999_999 } }));
-    writeFileSync(join(dir, ".factory/usage.jsonl"), `${JSON.stringify({
+  it("variant: the cost cap comes from --config or origin's default branch, not from a PR that raises it (#114, #142)", () => {
+    const cap = (max_tokens_per_task: number) => toYaml({ caps: { max_tokens_per_task } });
+    const dir = gitRepo({ ".factory/config.yml": cap(200_000) });
+    writeFileSync(join(dir, ".factory/config.yml"), cap(999_999_999));
+    const home = temp("factory-home-");
+    vi.stubEnv("HOME", home);
+    const log = usageLogFile(dir);
+    vi.unstubAllEnvs();
+    mkdirSync(join(log, ".."), { recursive: true });
+    writeFileSync(log, `${JSON.stringify({
       timestamp: "2026-12-01T00:00:00Z", work_item: "#114", task: "review", stage: "review", model: "sonnet",
       tokens: { input: 150_000, output: 60_000 }, outcome: "ok",
     })}\n`);
-    const base = join(dir, "base.yml");
-    writeFileSync(base, toYaml({ caps: { max_tokens_per_task: 200_000 } }));
     const run = (...extra: string[]) =>
       spawnSync("node", [join(factory, "orchestrator/dist/src/bin/usage.js"), "check", "--task", "#114", ...extra, dir],
         // A local run: in Actions the file log is refused altogether (#132).
-        { encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: "" } });
-    expect(run().status, "without --config the PR's raised cap applies").toBe(0);
-    const r = run("--config", base);
-    expect(r.status, r.stdout + r.stderr).toBe(1);
+        { encoding: "utf8", env: { ...process.env, HOME: home, GITHUB_ACTIONS: "" } });
+    const none = run();
+    expect(none.status, "no default branch to read the cap from").toBe(1);
+    expect(none.stderr).toContain("origin's default branch");
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", "main"], { cwd: dir });
+    const merged = run();
+    expect(merged.status, merged.stderr).toBe(1);
+    expect(merged.stdout).toContain("cap is 200000");
+    const given = join(home, "base.yml");
+    writeFileSync(given, cap(300_000));
+    expect(run("--config", given).status, "--config wins").toBe(0);
   });
 });
 

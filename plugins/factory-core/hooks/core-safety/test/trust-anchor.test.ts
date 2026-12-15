@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PROTECTED_PATHS, protectedPaths } from "../src/protected-paths.js";
-import { NOT_SANDBOX_DENIED, SANDBOX_DENY_WRITE, sandboxPreflight } from "../src/sandbox.js";
+import { NOT_SANDBOX_DENIED, SANDBOX_DENY_WRITE, SANDBOX_DENY_WRITE_HOME, sandboxPreflight } from "../src/sandbox.js";
 import type { HookInput } from "../src/types.js";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -72,6 +72,7 @@ describe("sandbox settings (#115, ADR 0014)", () => {
       expect(s?.allowUnsandboxedCommands).toBe(false);
       const deny = s?.filesystem?.denyWrite ?? [];
       for (const path of SANDBOX_DENY_WRITE) expect(deny, path).toContain(`./${path}`);
+      for (const path of SANDBOX_DENY_WRITE_HOME) expect(deny, path).toContain(`~/${path}`);
     });
   }
 
@@ -105,7 +106,8 @@ describe("sandbox-preflight (#115)", () => {
     expect(sandboxPreflight({ cwd: dir, hook_event_name: "SessionStart" }, () => dir).decision).toBe("allow");
   });
 
-  it("is wired into hooks.json at SessionStart", () => {
+  // The check that blocks runs before each tool (deny-by-default.test.ts, #145); this one only warns.
+  it("is wired into hooks.json at SessionStart as an early warning", () => {
     const hooks = JSON.parse(readFileSync(join(pkg, "../hooks.json"), "utf8")) as { hooks: Record<string, { hooks: { command: string }[] }[]> };
     const commands = (hooks.hooks.SessionStart ?? []).flatMap((h) => h.hooks.map((x) => x.command));
     expect(commands.some((c) => c.includes("core-safety/dist/bin/sandbox-preflight.js"))).toBe(true);

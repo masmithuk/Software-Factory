@@ -1,6 +1,6 @@
 // Weekly digest (#17, design §10.7):
 //   npm run digest -w orchestrator -- [--week 2026-W50] [--stdout] [repoRoot]
-// Reads .factory/state, .factory/usage.jsonl, knowledge/ stores and .factory/provenance
+// Reads .factory/state, the usage log (usage-log.ts), knowledge/ stores and .factory/provenance
 // under repoRoot and writes reports/weekly-YYYY-WW.md (or prints it with --stdout).
 // Default week: the last full ISO week. Exit 0: written. Exit 2: bad usage or error.
 // Reports only; changes no work-item state.

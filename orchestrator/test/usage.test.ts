@@ -2,9 +2,9 @@
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type FactoryConfig } from "../src/config.js";
 import type { UsageEntry } from "../src/contracts.js";
 import { buildEscalationIssue } from "../src/escalation.js";
@@ -18,9 +18,9 @@ import {
   readUsage,
   recordUsage,
   summariseUsage,
-  USAGE_LOG,
   workItemTokens,
 } from "../src/usage.js";
+import { usageLogFile } from "../src/usage-log.js";
 
 const NOW = new Date("2026-12-11T12:00:00Z");
 
@@ -45,10 +45,17 @@ let dir: string;
 let file: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "usage-"));
-  file = join(dir, ".factory", "usage.jsonl");
+  // The log lives in the home folder, outside the repo (#142).
+  const home = join(dir, "home");
+  dir = join(dir, "repo");
+  await mkdir(home);
+  await mkdir(dir);
+  vi.stubEnv("HOME", home);
+  file = usageLogFile(dir);
 });
 afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+  await rm(dirname(dir), { recursive: true, force: true });
 });
 
 describe("cappedTokens", () => {
@@ -168,20 +175,16 @@ describe("summariseUsage", () => {
 describe("usage-recorder hook rows (#52)", () => {
   const hookDir = fileURLToPath(new URL("../../plugins/factory-core/hooks/usage-recorder/", import.meta.url));
 
-  it("uses the same log path as the orchestrator", async () => {
-    expect(await readFile(join(hookDir, "src/record.ts"), "utf8")).toContain(`USAGE_LOG = "${USAGE_LOG}"`);
-  });
-
   it.each(["session.jsonl", "no-usage.jsonl"])("rows the compiled hook writes for %s pass the usage-entry contract", async (fixture) => {
     await mkdir(join(dir, ".git"));
     await writeFile(join(dir, ".git/HEAD"), "ref: refs/heads/feat/52-record-usage\n");
     const r = spawnSync("node", [join(hookDir, "dist/bin/record-usage.js")], {
       input: JSON.stringify({ session_id: fixture, cwd: dir, hook_event_name: "Stop", transcript_path: join(hookDir, "test/fixtures", fixture) }),
       encoding: "utf8",
-      env: { ...process.env, TMPDIR: dir },
+      env: { ...process.env, CLAUDE_PROJECT_DIR: "" },
     });
     expect(r.status).toBe(0);
-    const entries = await readUsage(join(dir, USAGE_LOG)); // throws if any line breaks the contract
+    const entries = await readUsage(file); // throws if any line breaks the contract
     expect(entries.length).toBeGreaterThan(0);
     expect(entries.every((e) => e.work_item === "#52")).toBe(true);
   });
@@ -209,7 +212,7 @@ describe("assertUnderCap: pre-call cap check (#71)", () => {
   }
 
   async function writeLog(text: string) {
-    await mkdir(join(dir, ".factory"), { recursive: true });
+    await mkdir(dirname(file), { recursive: true });
     await writeFile(file, text, "utf8");
   }
 

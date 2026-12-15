@@ -1,5 +1,6 @@
 // Usage logging and cost caps (#16, design §11).
-// Each run appends one line to `.factory/usage.jsonl` (the usage-entry contract).
+// Each run appends one line to the clone's usage log (the usage-entry contract), which lives in the
+// user's home folder, where agents can't write (usage-log.ts, #142, ADR 0016).
 // The cap is per work item: tokens across all of its runs count against
 // `caps.max_tokens_per_task`. Hitting the cap gives a `guard_tripped` cost-cap
 // event for the orchestrator, which blocks and escalates the item (§7).
@@ -7,12 +8,11 @@
 // reports the cap after a run it records itself.
 // This module never changes work-item state itself.
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import type { FactoryConfig } from "./config.js";
 import { validate, validateJsonl, type UsageEntry, type WorkItemId } from "./contracts.js";
 import type { WorkEvent } from "./state.js";
-
-export const USAGE_LOG = ".factory/usage.jsonl";
+import { usageLogFile, usageRoot } from "./usage-log.js";
 
 /**
  * Tokens that count against the cap: input + output + cache writes.
@@ -67,13 +67,13 @@ export type CapCheck =
 
 /**
  * Pre-call cap check (#71, design §11): run before every agent dispatch.
- * Reads `<repoRoot>/.factory/usage.jsonl`, including rows the usage-recorder hook
+ * Reads the usage log for the repo at `repoRoot`, including rows the usage-recorder hook
  * appended directly, and returns the cost-cap event when the work item is at or
  * over `caps.max_tokens_per_task`. Fails closed: if the log can't be read or a
  * line breaks the contract, the call is refused with a cost-cap event too.
  */
 export async function assertUnderCap(repoRoot: string, id: WorkItemId, config: FactoryConfig): Promise<CapCheck> {
-  return checkSpend(() => readUsage(join(repoRoot, USAGE_LOG)), USAGE_LOG, id, config);
+  return checkSpend(async () => readUsage(usageLogFile(usageRoot(repoRoot))), "the usage log", id, config);
 }
 
 /**

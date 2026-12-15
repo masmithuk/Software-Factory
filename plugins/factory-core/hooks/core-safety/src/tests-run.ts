@@ -3,7 +3,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allow, block, FILE_TOOLS, str, type HookInput, type HookResult } from "./types.js";
+import { toolsOfKind } from "./tools.js";
+import { allow, block, str, type HookInput, type HookResult } from "./types.js";
 
 export interface SessionState {
   /** Monotonic counter, so ordering never depends on clock resolution. */
@@ -53,12 +54,14 @@ export function fileStore(dir = join(tmpdir(), "software-factory-hooks")): State
   };
 }
 
+const WRITE_TOOLS = toolsOfKind("write");
+
 /** PostToolUse: record edits and passing test runs. Never blocks. */
 export function recordActivity(input: HookInput, store: StateStore = fileStore()): HookResult {
   const id = input.session_id ?? "unknown";
   const tool = input.tool_name ?? "";
   const state = store.load(id);
-  if (FILE_TOOLS[tool]) {
+  if (WRITE_TOOLS.includes(tool)) {
     state.lastEdit = ++state.seq;
   } else if (tool === "Bash" && TEST_COMMAND.test(str(input.tool_input?.command) ?? "") && bashSucceeded(input.tool_response)) {
     state.lastTestPass = ++state.seq;

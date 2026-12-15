@@ -70,8 +70,8 @@ describe("gitSafety allows", () => {
     expect(run(cmd)).toBe("allow");
   });
 
-  it("ignores non-Bash tools", () => {
-    expect(gitSafety({ tool_name: "Write", tool_input: { content: "git push --force" } }).decision).toBe("allow");
+  it("ignores tools that run no commands", () => {
+    expect(gitSafety({ tool_name: "Write", tool_input: { file_path: "a.md", content: "git push --force" } }).decision).toBe("allow");
   });
 });
 

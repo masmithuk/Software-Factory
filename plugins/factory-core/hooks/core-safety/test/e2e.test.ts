@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { FAKE } from "./fake-secrets.js";
+import { makeRepo, row, writeLog } from "./guard-harness.js";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pluginRoot = join(pkg, "../..");
@@ -27,18 +28,6 @@ describe("hooks.json", () => {
     const paths = [...config.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"\\]+)/g)].map((m) => m[1]!);
     expect(paths.filter((p) => p.includes("core-safety/dist/")).length).toBeGreaterThanOrEqual(5);
     for (const p of paths) expect(existsSync(join(pluginRoot, p)), p).toBe(true);
-  });
-
-  // #116: the cap check runs on every subagent dispatch, so the model can't skip it.
-  it("runs cost-cap before Task and Agent, failing closed", () => {
-    const config = JSON.parse(readFileSync(join(pluginRoot, "hooks/hooks.json"), "utf8"));
-    const entries = (config.hooks.PreToolUse as Array<{ matcher: string; hooks: Array<{ command: string }> }>).filter((e) =>
-      e.hooks.some((h) => h.command.includes("core-safety/dist/bin/cost-cap.js")),
-    );
-    expect(entries).toHaveLength(1);
-    const tools = entries[0]!.matcher.split("|");
-    expect(tools).toEqual(expect.arrayContaining(["Task", "Agent"]));
-    for (const h of entries[0]!.hooks) expect(h.command).toMatch(/\|\| exit 2$/);
   });
 });
 
@@ -90,21 +79,17 @@ describe("compiled hooks over stdin", () => {
 
   // #116 reproduction with the compiled hook: 210,000 hook-recorded tokens, cap 200,000, fix round 2.
   it("cost-cap blocks the fixer dispatch once the work item is over its cap", () => {
-    const repo = mkdtempSync(join(tmpdir(), "factory-e2e-cap-"));
-    spawnSync("git", ["init", "-q", "-b", "feat/116-x", repo]);
-    mkdirSync(join(repo, ".factory/state"), { recursive: true });
-    writeFileSync(join(repo, ".factory/config.yml"), "caps:\n  max_tokens_per_task: 200000\n");
-    writeFileSync(join(repo, ".factory/state/work-item.json"), JSON.stringify({ id: "#116", fix_rounds: 2 }));
-    const row = (input: number) =>
-      JSON.stringify({ timestamp: "2026-12-14T20:00:00.000Z", work_item: "#116", stage: "fix", task: "fixer", model: "m",
-        tokens: { input, output: 0, cache_read: 0, cache_write: 0 }, outcome: "ok" });
-    writeFileSync(join(repo, ".factory/usage.jsonl"), `${row(120_000)}\n${row(90_000)}\n`);
-    const task = { cwd: repo, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { subagent_type: "fixer", prompt: "x" } };
-    const over = hook("cost-cap", task, { CLAUDE_PROJECT_DIR: undefined });
+    const repo = makeRepo({ config: "caps:\n  max_tokens_per_task: 200000\n", branch: "feat/116-x" });
+    mkdirSync(join(repo.root, ".factory/state"), { recursive: true });
+    writeFileSync(join(repo.root, ".factory/state/work-item.json"), JSON.stringify({ id: "#116", fix_rounds: 2 }));
+    writeLog(repo, row("#116", 120_000) + row("#116", 90_000));
+    const task = { cwd: repo.root, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { subagent_type: "fixer", prompt: "x" } };
+    const env = { CLAUDE_PROJECT_DIR: undefined, HOME: repo.home };
+    const over = hook("cost-cap", task, env);
     expect(over.code).toBe(2);
     expect(over.stderr).toContain('"guard":"cost-cap"');
-    writeFileSync(join(repo, ".factory/usage.jsonl"), `${row(120_000)}\n`);
-    expect(hook("cost-cap", task, { CLAUDE_PROJECT_DIR: undefined }).code).toBe(0);
+    writeLog(repo, row("#116", 120_000));
+    expect(hook("cost-cap", task, env).code).toBe(0);
   });
 
   it("fails closed on unreadable input", () => {

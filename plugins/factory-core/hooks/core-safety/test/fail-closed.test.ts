@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
 const hooksDir = join(pkg, "..");
-const BINS = ["git-safety", "protected-paths", "record-activity", "require-tests", "sandbox-preflight", "secret-guard"];
+const BINS = ["cost-cap", "git-safety", "protected-paths", "record-activity", "require-tests", "sandbox-preflight", "secret-guard"];
 const INPUT = JSON.stringify({ cwd: tmpdir(), tool_name: "Bash", tool_input: { command: "git status" } });
 
 // Replacement bodies for dist/run.js (the module every bin loads lazily).

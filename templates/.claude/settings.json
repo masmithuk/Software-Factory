@@ -27,7 +27,8 @@
         "./.factory/data-guard.log",
         "./.factory/state",
         "./.claude/settings.json",
-        "./.claude/settings.local.json"
+        "./.claude/settings.local.json",
+        "~/.software-factory"
       ]
     }
   }

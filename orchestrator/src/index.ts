@@ -31,3 +31,4 @@ export * from "./usage-args.js";
 export * from "./provenance.js";
 export * from "./digest.js";
 export * from "./pr-link.js";
+export * from "./marketplace-pin.js";

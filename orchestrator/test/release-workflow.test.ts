@@ -23,6 +23,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { afterAll, beforeAll } from "vitest";
+import { buildFactory, cleanup } from "./actions-emulator.js";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const read = (rel: string) => readFileSync(join(REPO, rel), "utf8");
@@ -58,6 +60,12 @@ const step = (wf: Workflow, job: string, name: string): Step => {
 };
 
 const hasTools = spawnSync("bash", ["-c", "command -v jq"]).status === 0;
+
+// The pin is checked in two steps: the release (shell), then the plugin marketplaces (the orchestrator, #165). A
+// sandbox given the first runs the second after it, as the job does, so the cases below still cover both.
+let builtFactory = "";
+beforeAll(() => { builtFactory = buildFactory(REPO); }, 120_000);
+afterAll(() => cleanup(builtFactory));
 
 /** A release's report and what its attestation says (null: it has none). */
 interface Attested { report: string; attestation: Record<string, string> | null }
@@ -147,6 +155,14 @@ if [ -f "$f" ]; then cat "$f"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1;
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: join(dir, "out"), ...env },
       encoding: "utf8",
     });
+    const gate = load("templates/.github/workflows/factory.yml");
+    if (r.status === 0 && script === step(gate, "gate-inputs", "Check the factory pin is a release").run) {
+      const FACTORY_SHA = /^factory-sha=(.*)$/m.exec(readFileSync(join(dir, "out"), "utf8"))?.[1] ?? "";
+      const next = spawnSync("bash", ["-eo", "pipefail", "-c", step(gate, "gate-inputs", "Check the plugin marketplaces").run!], {
+        cwd, env: { ...process.env, ...env, FACTORY_DIR: builtFactory, FACTORY_SHA, GITHUB_WORKSPACE: cwd }, encoding: "utf8",
+      });
+      return { code: next.status, out: r.stdout + r.stderr + next.stdout + next.stderr };
+    }
     return { code: r.status, out: r.stdout + r.stderr };
   };
   return { dir, run, calls: () => (existsSync(log) ? readFileSync(log, "utf8") : ""), output: () => (existsSync(join(dir, "out")) ? readFileSync(join(dir, "out"), "utf8") : "") };

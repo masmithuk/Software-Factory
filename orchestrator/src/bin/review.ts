@@ -1,7 +1,7 @@
 // Label-triggered CI review (#20): the deterministic halves around one reviewer run.
 //   review work-item --pr-number <n> [--pr-body-file <f>]
 //     Prints the work item id (`#n`) for a PR: its first `Closes #n`, else the PR number.
-//   review prompt --base <ref> (--work-item '#n' | --pr-number <n> [--pr-body-file <f>]) --out <dir> [repoRoot]
+//   review prompt --base <ref> (--work-item '#n' | --pr-number <n> [--pr-body-file <f>]) --out <dir> [--config <f>] [repoRoot]
 //     Computes the risk tier from `git diff <base>...HEAD` and the repo's .factory/config.yml, then writes
 //     <dir>/prompt.md (author-blind reviewer prompt), <dir>/system.md (reviewer agent instructions) and
 //     <dir>/brief.json. Prints the risk result JSON.
@@ -9,10 +9,12 @@
 //     Checks the reviewer's reply (Claude Code `--output-format json`, or raw JSON) against the contract and
 //     the brief, writes the PR comment markdown, prints the reviewer-findings JSON.
 //   review record --brief <dir>/brief.json --findings <findings.json> [--store file|issue] [--state-dir <dir>]
-//                 [--repo <owner/name>] [--factory-logins a,b] [repoRoot]
+//                 [--repo <owner/name>] [--factory-logins a,b] [--config <f>] [repoRoot]
 //     Applies the review to the stored work item (#98): `review_done` through the gate, saved back to the
 //     store (`--store issue`: the state comment on the work item's issue, ADR 0013). Prints a
 //     RecordReviewResult JSON. Skipped if the item has no stored state or isn't waiting for review.
+// --config: read settings from this file instead of <repoRoot>/.factory/config.yml. CI passes the base
+// branch's copy, so the PR under review can't set its own tier rules or escalation (#114, ADR 0015).
 // Exit 0: no blocking findings (record: recorded or skipped). Exit 1: blocking findings (record: the gate
 // rejected the review). Exit 2: bad usage, or a reply or stored state that can't be trusted (fails closed).
 // Spends no tokens. Only `record` changes work-item state, and only through the orchestrator's gate.
@@ -29,7 +31,7 @@ import {
   summariseReview,
   workItemFromPr,
 } from "../ci-review.js";
-import { loadConfig } from "../config.js";
+import { loadConfig, loadConfigFile, type FactoryConfig } from "../config.js";
 import type { RiskResult, RiskTier, WorkItemId } from "../contracts.js";
 import { selectStateStore } from "../issue-state.js";
 import { STATE_DIR } from "../store.js";
@@ -37,9 +39,9 @@ import type { ReviewBrief } from "../review.js";
 
 const HELP = [
   "usage: review work-item --pr-number <n> [--pr-body-file <f>]",
-  "       review prompt --base <ref> (--work-item '#n' | --pr-number <n> [--pr-body-file <f>]) --out <dir> [repoRoot]",
+  "       review prompt --base <ref> (--work-item '#n' | --pr-number <n> [--pr-body-file <f>]) --out <dir> [--config <f>] [repoRoot]",
   "       review parse --brief <brief.json> --reply <reply.json> [--markdown <out.md>]",
-  "       review record --brief <brief.json> --findings <findings.json> [--store file|issue] [--state-dir <dir>] [--repo <owner/name>] [--factory-logins a,b] [repoRoot]",
+  "       review record --brief <brief.json> --findings <findings.json> [--store file|issue] [--state-dir <dir>] [--repo <owner/name>] [--factory-logins a,b] [--config <f>] [repoRoot]",
 ].join("\n");
 
 // dist/src/bin → repo root, where the factory-core plugin lives.
@@ -47,6 +49,10 @@ const FACTORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../
 const PLUGIN = join(FACTORY_ROOT, "plugins/factory-core");
 
 class UsageError extends Error {}
+
+/** The trusted config given with --config, else the repo's own (local runs). */
+const configFor = (values: Record<string, string | undefined>, root: string): Promise<FactoryConfig> =>
+  values.config ? loadConfigFile(resolve(values.config)) : loadConfig(root);
 
 function git(root: string, args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -92,7 +98,7 @@ async function prompt(values: Record<string, string | undefined>, root: string):
     diff,
     numstat,
     added_dependencies: added,
-    config: await loadConfig(root),
+    config: await configFor(values, root),
     readChecklist: (f) => readFileSync(join(PLUGIN, "skills/review/checklists", f), "utf8"),
   });
 
@@ -138,7 +144,7 @@ async function record(values: Record<string, string | undefined>, root: string):
   } catch (e) {
     throw new UsageError((e as Error).message);
   }
-  const result = await recordCiReview({ store, risk: saved.risk, findings, config: await loadConfig(root) });
+  const result = await recordCiReview({ store, risk: saved.risk, findings, config: await configFor(values, root) });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return result.outcome === "rejected" ? 1 : 0;
 }
@@ -161,6 +167,7 @@ try {
       "state-dir": { type: "string" },
       repo: { type: "string" },
       "factory-logins": { type: "string" },
+      config: { type: "string" },
     },
   });
   const [command, repoRoot] = positionals;

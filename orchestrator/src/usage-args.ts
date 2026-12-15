@@ -7,22 +7,29 @@ export const USAGE_RECORD_HELP =
   "--outcome <outcome> [--name <text>] [--cache-read <n>] [--cache-write <n>] [--context <a,b>] " +
   "[--cost-usd <x>] [repoRoot]";
 
-export const USAGE_CHECK_HELP = "usage: usage check --task '#<n>' [repoRoot]";
+export const USAGE_CHECK_HELP = "usage: usage check --task '#<n>' [--config <file>] [repoRoot]";
 
-export type ParsedCheck = { ok: true; work_item: WorkItemId; repoRoot?: string } | { ok: false; error: string };
+export type ParsedCheck =
+  | { ok: true; work_item: WorkItemId; repoRoot?: string; config?: string }
+  | { ok: false; error: string };
 
 /** Parse `check` arguments (without the subcommand): the work item to check before a call (#71). */
 export function parseCheckArgs(argv: readonly string[]): ParsedCheck {
   let values: Record<string, string | undefined>;
   let positionals: string[];
   try {
-    ({ values, positionals } = parseArgs({ args: [...argv], allowPositionals: true, options: { task: { type: "string" } } }));
+    ({ values, positionals } = parseArgs({ args: [...argv], allowPositionals: true, options: { task: { type: "string" }, config: { type: "string" } } }));
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
   if (!values.task || !/^#[0-9]+$/.test(values.task)) return { ok: false, error: "--task must be a work-item id like '#71'" };
   if (positionals.length > 1) return { ok: false, error: "at most one repoRoot" };
-  return { ok: true, work_item: values.task as WorkItemId, ...(positionals[0] ? { repoRoot: positionals[0] } : {}) };
+  return {
+    ok: true,
+    work_item: values.task as WorkItemId,
+    ...(positionals[0] ? { repoRoot: positionals[0] } : {}),
+    ...(values.config ? { config: values.config } : {}),
+  };
 }
 
 export type ParsedRecord =

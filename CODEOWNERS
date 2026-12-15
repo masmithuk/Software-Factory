@@ -5,6 +5,7 @@
 /plugins/**/skills/**          @masmithuk
 /orchestrator/src/state.ts     @masmithuk
 /orchestrator/src/contracts.ts @masmithuk
+/orchestrator/scanners/**      @masmithuk
 /.github/**                    @masmithuk
 /.factory/**                   @masmithuk
 /.claude/**                    @masmithuk

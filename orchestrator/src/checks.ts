@@ -7,7 +7,9 @@
 // which the gate treats as an ambiguous result and escalates (design §7).
 // Never copies secret values or source lines into results: only rule ids, paths, lines, messages.
 import { spawn } from "node:child_process";
-import { isAbsolute, relative, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { FactoryConfig } from "./config.js";
 import {
   validate,
@@ -37,6 +39,49 @@ export type StageCheckKind = (typeof CHECK_KINDS)[number];
  * The config loader refuses to change them; the runner and the gate enforce them too.
  */
 export const ALWAYS_REQUIRED: readonly StageCheckKind[] = ["secret-scan"];
+
+/**
+ * Checks that only read the PR's files and never run its code (ADR 0015). CI runs them in a job that never
+ * runs PR code, and the checks verdict takes these kinds only from that job. The rest run the PR's own code
+ * (installs, tests, builds) in a separate job, whose results are trusted for nothing else.
+ */
+export const TRUSTED_CHECK_KINDS: readonly StageCheckKind[] = ["sast", "secret-scan", "dependency-audit"];
+export type CheckPart = "trusted" | "untrusted";
+export const partOf = (kind: StageCheckKind): CheckPart => (TRUSTED_CHECK_KINDS.includes(kind) ? "trusted" : "untrusted");
+
+/** The factory's own gitleaks config (#112). Found next to the compiled or source module. */
+export function factoryGitleaksConfig(): string | undefined {
+  const here = dirname(fileURLToPath(import.meta.url));
+  return [join(here, "../scanners/gitleaks.toml"), join(here, "../../scanners/gitleaks.toml")].find((f) => existsSync(f));
+}
+
+const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The secret scan reads only the factory's config (#112): `--config` beats a `.gitleaks.toml` in the scanned
+ * folder and the GITLEAKS_CONFIG / GITLEAKS_CONFIG_TOML variables, and `--ignore-gitleaks-allow` drops inline
+ * `gitleaks:allow` comments. gitleaks always honours `<scanned folder>/.gitleaksignore` (no flag turns that
+ * off), so a scanned folder holding one fails the scan instead.
+ */
+function hardenSecretScan(command: string, cwd: string): { command: string } | { result: Omit<CheckResult, "name" | "kind"> } {
+  if (existsSync(join(cwd, ".gitleaksignore"))) {
+    return {
+      result: {
+        status: "fail",
+        summary: "a .gitleaksignore in the scanned folder would let the change hide its own secret-scan findings",
+        issues: [{
+          file: ".gitleaksignore",
+          rule: "gitleaks-ignore-file",
+          message: "remove .gitleaksignore: the secret scan takes no suppressions from the tree it scans (ADR 0015)",
+          category: "secret-like",
+        }],
+      },
+    };
+  }
+  const config = factoryGitleaksConfig();
+  if (!config) return { result: { status: "error", summary: "the factory's gitleaks config (orchestrator/scanners/gitleaks.toml) is missing" } };
+  return { command: `${command} --config ${shellQuote(config)} --ignore-gitleaks-allow` };
+}
 
 /**
  * Check kinds that must report a real result (pass, fail or error) before review:
@@ -503,6 +548,12 @@ export interface RunChecksOptions {
   config: Pick<FactoryConfig, "checks">;
   /** Run only these kinds (plus `ALWAYS_REQUIRED`); the rest are reported as `skipped`. */
   only?: readonly StageCheckKind[];
+  /**
+   * Run one half of the checks (ADR 0015). Kinds of the other half are left out of the results
+   * entirely; `mergeCheckResults` puts the halves back together. `ALWAYS_REQUIRED` is forced only
+   * in the half it belongs to.
+   */
+  part?: CheckPart;
   exec?: Exec;
   /** For tests. */
   now?: () => number;
@@ -518,6 +569,7 @@ export async function runChecks(opts: RunChecksOptions): Promise<CheckResults> {
   const { timeout_seconds, max_issues_per_check, run } = opts.config.checks;
   const checks: CheckResult[] = [];
   for (const kind of CHECK_KINDS) {
+    if (opts.part && partOf(kind) !== opts.part) continue;
     // The secret scan always runs, whatever a config object or `only` says (#69).
     // Its command and format are pinned by the config loader (#66).
     const c = ALWAYS_REQUIRED.includes(kind) ? { ...run[kind], enabled: true } : run[kind];
@@ -526,7 +578,16 @@ export async function runChecks(opts: RunChecksOptions): Promise<CheckResults> {
       continue;
     }
     const start = now();
-    const r = await exec(c.command, { cwd: opts.cwd, timeoutMs: timeout_seconds * 1000 });
+    let command = c.command;
+    if (kind === "secret-scan") {
+      const hardened = hardenSecretScan(command, opts.cwd);
+      if ("result" in hardened) {
+        checks.push({ name: kind, kind, ...hardened.result, duration_ms: 0 });
+        continue;
+      }
+      command = hardened.command;
+    }
+    const r = await exec(command, { cwd: opts.cwd, timeoutMs: timeout_seconds * 1000 });
     const p = parseCheckOutput(c.format, r, { cwd: opts.cwd });
     const kept = p.issues.slice(0, max_issues_per_check);
     const dropped = p.issues.length - kept.length;
@@ -554,4 +615,35 @@ export function checksGreen(results: CheckResults, config: Pick<FactoryConfig, "
     results.checks.every((c) => c.status === "pass" || c.status === "skipped") &&
     missingRequiredChecks(results, config).length === 0
   );
+}
+
+/**
+ * Puts the two halves of a CI checks run back together (ADR 0015). Each kind is taken only from the
+ * half allowed to report it, so results from the job that ran the PR's code can never stand in for
+ * the secret scan, SAST or audit. A half that is missing, isn't the contract, or is for another work
+ * item or revision counts as no results: its kinds become `error`, never `pass`.
+ */
+export function mergeCheckResults(i: {
+  trusted: unknown;
+  untrusted: unknown;
+  work_item: WorkItemId;
+  revision: string;
+}): CheckResults {
+  const usable = (r: unknown): CheckResults | undefined => {
+    if (!validate("check-results", r).ok) return undefined;
+    const c = r as CheckResults;
+    return c.work_item === i.work_item && c.revision === i.revision ? c : undefined;
+  };
+  const halves: Record<CheckPart, CheckResults | undefined> = { trusted: usable(i.trusted), untrusted: usable(i.untrusted) };
+  const checks: CheckResult[] = [];
+  for (const kind of CHECK_KINDS) {
+    const part = partOf(kind);
+    const of = halves[part]?.checks.filter((c) => c.kind === kind) ?? [];
+    if (of.length) checks.push(...of);
+    else checks.push({ name: kind, kind, status: "error", summary: `no usable result from the ${part} checks job` });
+  }
+  const merged: CheckResults = { work_item: i.work_item, revision: i.revision, checks };
+  const v = validate("check-results", merged);
+  if (!v.ok) throw new Error(`merged invalid results: ${v.errors.join("; ")}`);
+  return merged;
 }

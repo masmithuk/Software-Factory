@@ -26,6 +26,30 @@ export interface SecuritySensitiveUse {
   api: string;
 }
 
+export interface ScanSuppression {
+  path: string;
+  marker: string;
+}
+
+/**
+ * Files that configure the gate itself rather than the app (#112, #114, ADR 0015): the factory config, data
+ * clearance, the scanners' own config and ignore files, npm settings that `npm audit` reads, and workflows.
+ * A change to any of them is high, whatever `risk.paths` says, because the PR's own config can't be trusted
+ * to tier the PR that changes it. Built in, not configurable.
+ */
+export const GATE_CONFIG_PATHS = [
+  "**/.factory/config.yml",
+  "**/.factory/data-clearance.yml",
+  "**/.gitleaks.toml",
+  "**/.gitleaksignore",
+  "**/.semgrepignore",
+  "**/.npmrc",
+  ".github/workflows/**",
+] as const;
+
+/** Comments that make SAST skip a line. Lines a change adds with one of these make it high. */
+export const SCAN_SUPPRESSION = /\b(nosemgrep|nosem)\b/;
+
 export interface RiskInput {
   work_item: WorkItemId;
   files: ChangedFile[];
@@ -37,6 +61,8 @@ export interface RiskInput {
   migrations?: string[];
   /** Security-sensitive API uses found by a deterministic scan. */
   security_sensitive_apis?: SecuritySensitiveUse[];
+  /** Scanner suppression comments (`nosemgrep`, `nosem`) on lines this change adds (ADR 0015). */
+  scan_suppressions?: ScanSuppression[];
   /** An LLM's suggested tier. Applied only if higher than the computed tier. */
   llm_suggestion?: { tier: RiskTier; reason: string };
 }
@@ -82,6 +108,12 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
   }
 
   let base: RiskTier = "low";
+  // 0. Built-in: changes to the gate's own inputs are high whatever the config says (ADR 0015).
+  const gateConfig = input.files.map((f) => f.path).filter((p) => GATE_CONFIG_PATHS.some((g) => matchesGlob(p, g)));
+  if (gateConfig.length > 0) {
+    base = "high";
+    reasons.push({ kind: "gate-config", detail: "high: changes the gate's own config (built-in rule)", paths: [...new Set(gateConfig)] });
+  }
   for (const [key, { tier, paths: ps }] of byRule) {
     base = maxTier(base, tier);
     reasons.push({ kind: "path-rule", detail: `${tier}: matches ${key.split("\u0000")[1]}`, paths: ps });
@@ -147,6 +179,17 @@ export function computeRisk(input: RiskInput, config: FactoryConfig): RiskResult
       reasons.push({ ...s, detail: `${s.detail}; ${bumped === base ? "already high" : `bumps ${base} -> ${bumped}`}` });
     }
     tier = bumped;
+  }
+
+  // Scanner suppressions added by this change: the PR would be deciding what SAST sees (ADR 0015).
+  const suppressions = input.scan_suppressions ?? [];
+  if (suppressions.length > 0) {
+    reasons.push({
+      kind: "scan-suppression",
+      detail: `high: adds ${[...new Set(suppressions.map((x) => x.marker))].join(", ")} (built-in rule)`,
+      paths: [...new Set(suppressions.map((x) => x.path))],
+    });
+    tier = "high";
   }
 
   // 3. LLM suggestion: may raise, never lower.

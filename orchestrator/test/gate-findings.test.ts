@@ -154,7 +154,8 @@ describe("#69 required checks fail closed at the gate", () => {
     };
     const r = await runChecks({ work_item: ID, revision: REV_A, cwd: "/work/x", config, exec, only: ["lint"] });
     expect(r.checks.find((c) => c.kind === "secret-scan")?.status).not.toBe("skipped");
-    expect(calls).toContain(DEFAULT_CHECKS.run["secret-scan"].command);
+    // Run as pinned, plus the factory's own scanner config (#112).
+    expect(calls.some((c) => c.startsWith(`${DEFAULT_CHECKS.run["secret-scan"].command} --config `))).toBe(true);
     // lint was selected; types was not, so the run is not green.
     expect(checksGreen(r, config)).toBe(false);
   });
@@ -182,12 +183,14 @@ describe("#66 the secret scan cannot be disabled or replaced by config", () => {
     "%s runs checks with the base branch's config, not the PR head's",
     (path) => {
       const wf = readFileSync(join(REPO, path), "utf8");
-      const run = wf.split("\n").find((l) => l.includes('node "$bin/checks.js"'))!;
-      expect(run).toMatch(/--config "\$RUNNER_TEMP\/base-config\.yml"/);
-      // The file comes from a checkout of the base commit, not the PR head.
+      // Every checks.js call (trusted half, untrusted half, verdict) gets the base config (ADR 0015).
+      const calls = wf.replace(/\\\n\s*/g, " ").split("\n").filter((l) => l.includes('node "$bin/checks.js"'));
+      expect(calls).toHaveLength(3);
+      for (const c of calls) expect(c).toMatch(/--config "\$RUNNER_TEMP\/base-config\.yml"/);
+      // The file comes from a checkout of the base commit, not the PR head, passed on as gate-inputs' outputs.
       const base = wf.slice(wf.indexOf("ref: ${{ github.event.pull_request.base.sha }}"));
-      expect(base).toMatch(/^ref: .*\n\s+path: \.factory-base\n\s+sparse-checkout: \$\{\{ env\.APP_DIR \}\}\/\.factory\/config\.yml/);
-      expect(wf).toMatch(/cp "\$src" "\$RUNNER_TEMP\/base-config\.yml"/);
+      expect(base).toMatch(/^ref: .*\n\s+path: \.factory-base\n\s+sparse-checkout: \|\n\s+\/\$\{\{ steps\.paths\.outputs\.app-config \}\}\n/);
+      expect(wf).toMatch(/base64 -d > "\$RUNNER_TEMP\/base-config\.yml"/);
     },
   );
 });

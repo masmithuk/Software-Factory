@@ -2,7 +2,7 @@
 // Runs the workflow's own step scripts in a temp dir with stub tools; no network, no live data.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,7 +48,7 @@ const hasBash = spawnSync("bash", ["-c", "true"]).status === 0;
 const hasSha256sum = spawnSync("sha256sum", ["--version"]).status === 0;
 
 describe("#72: the gate is never built from the PR under review", () => {
-  for (const job of ["checks", "review"]) {
+  for (const job of ["review"]) {
     it.skipIf(!hasBash)(`${job}: in the factory's own repo, FACTORY_DIR is the separate factory checkout, not the PR head`, () => {
       const ws = mkdtempSync(join(tmpdir(), "factory-ws-"));
       const envFile = join(ws, "github_env");
@@ -64,6 +64,9 @@ describe("#72: the gate is never built from the PR under review", () => {
       expect(readFileSync(envFile, "utf8")).toMatch(new RegExp(`^FACTORY_DIR=${ws}/\\.factory-tool$`, "m"));
     });
 
+  }
+
+  for (const job of ["scan", "app-checks", "checks", "review"]) {
     it(`${job}: always checks the factory out, at the PR base commit when the factory reviews itself`, () => {
       const get = step(template, job, "Get the factory");
       expect(get.if, "must also run in the factory's own repo").toBeUndefined();
@@ -74,8 +77,8 @@ describe("#72: the gate is never built from the PR under review", () => {
     });
   }
 
-  it("checks: caches the factory's lockfile from the factory checkout", () => {
-    const setup = template.jobs.checks!.steps.find((s) => s.uses?.startsWith("actions/setup-node"))!;
+  it("app-checks: caches the factory's lockfile from the factory checkout", () => {
+    const setup = template.jobs["app-checks"]!.steps.find((s) => s.uses?.startsWith("actions/setup-node"))!;
     expect(setup.with?.["cache-dependency-path"]).not.toMatch(/github\.repository/);
     expect(setup.with?.["cache-dependency-path"]).toContain(".factory-tool/package-lock.json");
   });
@@ -105,7 +108,7 @@ describe("#72: the gate is never built from the PR under review", () => {
 });
 
 describe("#87: scanners are verified before they are installed", () => {
-  const install = step(template, "checks", "Install scanners");
+  const install = step(template, "scan", "Install scanners");
 
   /** Stub curl/tar/sudo/python3 so the real script runs without network or root; records calls. */
   function sandbox(tarball: string) {
@@ -124,11 +127,14 @@ describe("#87: scanners are verified before they are installed", () => {
     stub("pipx", "exit 0");
     // python3 -m venv <dir>: make a venv whose pip only records its arguments.
     stub("python3", `if [ "$1" = -m ] && [ "$2" = venv ]; then mkdir -p "$3/bin"; printf '#!/usr/bin/env bash\\necho "pip $*" >> "${log}"\\n' > "$3/bin/pip"; chmod +x "$3/bin/pip"; fi`);
+    // The factory checkout is $GITHUB_WORKSPACE/.factory-tool; here it is this repo.
+    mkdirSync(join(dir, "ws"));
+    symlinkSync(REPO, join(dir, "ws/.factory-tool"));
     const env = {
       ...template.env,
       PATH: `${bin}:${process.env.PATH}`,
       RUNNER_TEMP: dir,
-      FACTORY_DIR: REPO,
+      GITHUB_WORKSPACE: join(dir, "ws"),
       GITHUB_PATH: join(dir, "github_path"),
     };
     return { dir, env, calls: () => (existsSync(log) ? readFileSync(log, "utf8") : "") };
@@ -161,7 +167,7 @@ describe("#87: scanners are verified before they are installed", () => {
     expect(r.code, r.out).toBe(0);
     expect(calls()).not.toMatch(/^pipx /m);
     expect(calls()).toMatch(/^pip install .*--require-hashes/m);
-    expect(calls()).toContain(`-r ${REPO}/scripts/semgrep-requirements.txt`);
+    expect(calls()).toContain(`-r ${dir}/ws/.factory-tool/scripts/semgrep-requirements.txt`);
   });
 
   it("every requirement in the semgrep requirements file is pinned with a hash", () => {
@@ -203,7 +209,8 @@ describe("#82: app repos pin a factory release", () => {
 
 // Keeps the stub-based tests honest: the scripts above are what the workflow runs.
 it("the live workflow runs the same step scripts as the template", () => {
-  for (const job of ["checks", "review"]) {
+  expect(Object.keys(live.jobs)).toEqual(Object.keys(template.jobs));
+  for (const job of Object.keys(template.jobs)) {
     expect(live.jobs[job]!.steps.map((s) => s.run)).toEqual(template.jobs[job]!.steps.map((s) => s.run));
   }
   expect(execFileSync("git", ["-C", REPO, "ls-files", TEMPLATE], { encoding: "utf8" }).trim()).toBe(TEMPLATE);

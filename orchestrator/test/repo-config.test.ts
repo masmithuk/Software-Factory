@@ -31,6 +31,7 @@ describe("this repo's .factory/config.yml", () => {
     ["plugins/factory-core/skills/triage/SKILL.md", "high"],
     ["orchestrator/src/state.ts", "high"],
     ["orchestrator/src/contracts.ts", "high"],
+    ["orchestrator/scanners/gitleaks.toml", "high"],
     [".github/workflows/ci.yml", "high"],
     [".factory/config.yml", "high"],
     [".factory/data-clearance.yml", "high"],

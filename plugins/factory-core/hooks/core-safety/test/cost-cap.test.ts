@@ -55,6 +55,88 @@ const UNREADABLE = "(unreadable)";
 const jsonl = (rows: unknown[]) => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
 const CAP_200K = "caps:\n  max_tokens_per_task: 200000\n";
 
+describe("the monthly budget (#138)", () => {
+  const at = (timestamp: string, input: number, id = "#7") => ({ ...hookRow(id, input), timestamp });
+  const NOW = () => new Date("2026-12-15T09:30:00Z");
+  const go = (config: string, rows: unknown[]) => {
+    const files: Record<string, string> = {
+      "/home/log": jsonl(rows), [`${ROOT}/.git/HEAD`]: "ref: refs/heads/feat/116-x\n",
+    };
+    return costCap(
+      { cwd: ROOT, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { subagent_type: "fixer" } },
+      {
+        readFile: (p) => files[p], isDir: (p) => p === `${ROOT}/.git`, now: NOW,
+        projectDir: () => ROOT, usageLogFile: () => "/home/log", trustedConfig: () => config,
+      },
+    );
+  };
+  const BUDGET = "budget:\n  monthly_tokens: 1000   # all tickets\n";
+
+  it("refuses a dispatch once every ticket's spend this month reaches it, with a pause event", () => {
+    const r = go(BUDGET, [at("2026-12-02T00:00:00Z", 600), at("2026-12-03T00:00:00Z", 400, ITEM)]);
+    expect(r.decision).toBe("block");
+    expect(JSON.stringify(r)).toContain('\\"type\\":\\"pause\\",\\"cause\\":\\"budget\\",\\"resume_at\\":\\"2027-01-01T00:00:00.000Z\\"');
+  });
+
+  it("doesn't count last month, and is off when unset or null", () => {
+    expect(go(BUDGET, [at("2026-11-30T23:59:59Z", 5_000)]).decision).toBe("allow");
+    for (const c of ["", "budget:\n  monthly_tokens: null\n", "budget: { monthly_tokens: null, warn_at_percent: 50 }\n"]) {
+      expect(go(c, [at("2026-12-02T00:00:00Z", 5_000)]).decision, c).toBe("allow");
+    }
+  });
+
+  it("fails closed on a budget it can't read", () => {
+    expect(go("budget:\n  monthly_tokens: lots\n", []).decision).toBe("block");
+  });
+
+  it("the per-task cap is checked first, and still blocks", () => {
+    const r = go(`${BUDGET}caps:\n  max_tokens_per_task: 500\n`, [at("2026-12-02T00:00:00Z", 2_000, ITEM)]);
+    expect(JSON.stringify(r)).toContain("guard_tripped");
+  });
+
+  it("reads the log only from its trusted location: one left at the old in-repo path is ignored (#142)", async () => {
+    const orchestrator = join(dirname(fileURLToPath(import.meta.url)), "../../../../../orchestrator/src");
+    const { assertUnderCap } = await import(join(orchestrator, "usage.ts"));
+    const { parseConfig } = await import(join(orchestrator, "config.ts"));
+    const base = mkdtempSync(join(tmpdir(), "budget-log-"));
+    try {
+      const root = join(base, "repo");
+      for (const d of ["home", "repo/.git", "repo/.factory"]) mkdirSync(join(base, d), { recursive: true });
+      vi.stubEnv("HOME", join(base, "home"));
+      writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/feat/116-x\n");
+      const trusted = usageLogFile(root);
+      const old = join(root, ".factory/usage.jsonl");
+      mkdirSync(dirname(trusted), { recursive: true });
+      const spent = (tokens: number) => jsonl([at("2026-12-02T00:00:00Z", tokens)]);
+      const decide = async () => ({
+        // The hook's real file reads and log path; only the merged config and the clock are given.
+        hook: costCap(
+          { cwd: root, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { subagent_type: "fixer" } },
+          { ...realFs, projectDir: () => root, usageLogFile, trustedConfig: () => BUDGET, now: NOW },
+        ),
+        check: await assertUnderCap(root, ITEM, parseConfig(BUDGET, "c.yml"), NOW()),
+      });
+
+      // Over budget in the old log only: nothing is refused, and none of it is counted.
+      writeFileSync(old, spent(5_000));
+      writeFileSync(trusted, spent(10));
+      const ignored = await decide();
+      expect(ignored.hook.decision).toBe("allow");
+      expect(ignored.check).toMatchObject({ ok: true, budget: { spent: 10 } });
+
+      // Over budget in the trusted log: an old log that says otherwise doesn't hide it.
+      writeFileSync(old, spent(10));
+      writeFileSync(trusted, spent(5_000));
+      const counted = await decide();
+      expect(JSON.stringify(counted.hook)).toContain("5000 tokens used this month");
+      expect(counted.check).toMatchObject({ ok: false, budget: { spent: 5_000 }, event: { type: "pause", cause: "budget" } });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("#116 reproduction: fix round 2 over the cap", () => {
   // The reviewer's exact steps: cap 200,000; 210,000 capped tokens already logged for the
   // work item, all from hook rows; the fix skill briefs the `fixer` subagent for round 2.

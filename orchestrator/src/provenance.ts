@@ -163,6 +163,9 @@ export function renderPrBody(input: PrBodyInput): string {
     `| Agents / models | ${cell(p.agents.map((a) => `${a.role}: ${a.model}`).join("; "))} |`,
     `| Factory version | ${p.factory_version} |`,
     `| Merge approver | ${p.merge_approver ?? "_pending: a human merges (ADR 0010)_"} |`,
+    ...(p.pauses?.length
+      ? [`| Pauses | ${cell(p.pauses.map((x) => `${x.cause}, ${x.paused_at} to ${x.ended_at}, resumed by ${x.ended_by}`).join("; "))} |`]
+      : []),
     `| ADRs | ${cell(p.adrs?.length ? p.adrs.join(", ") : NONE)} |`,
     "",
     "### Deferred items / tech debt",

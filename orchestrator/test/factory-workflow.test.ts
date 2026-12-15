@@ -190,7 +190,7 @@ describe("#82: app repos pin a factory release", () => {
     return Object.values(settings.extraKnownMarketplaces)[0]?.source.ref;
   };
 
-  for (const rel of [TEMPLATE, "templates/.github/workflows/factory-resolve.yml"]) {
+  for (const rel of [TEMPLATE, "templates/.github/workflows/factory-resolve.yml", "templates/.github/workflows/factory-resume.yml"]) {
     it(`${rel}: FACTORY_REF is a release tag or commit SHA, not a branch`, () => {
       const ref = load(rel).env.FACTORY_REF;
       expect(ref).toMatch(/^(v\d+\.\d+\.\d+|[0-9a-f]{40})$/);

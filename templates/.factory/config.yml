@@ -32,7 +32,16 @@ escalation:
   high_risk_to_human: true     # high-risk change after first review (Lite)
 
 caps:
-  max_tokens_per_task: 200000
+  max_tokens_per_task: 200000  # one ticket. Reaching it blocks the ticket until a person decides
+
+# The whole factory's spend per calendar month (UTC). Reaching it pauses work until next month, or until this is
+# raised in a reviewed PR. It carries on from where it stopped. CI and your machine count separately.
+budget:
+  monthly_tokens: null         # null: no budget
+  warn_at_percent: 80          # warn on the factory status issue from this share of the budget
+
+# Time zone for the times shown to people, e.g. Europe/London.
+time_zone: UTC
 
 # Recurrence learning (design §9). Thresholds: weighted count 1 log, 2 note, 3+ prevention.
 recurrence:

@@ -10,7 +10,10 @@
 // workflow token's `github-actions[bot]`) is read. Look-alike comments by anyone else are ignored.
 // History is append-only: a save that would rewrite or drop earlier history is refused.
 import { CATEGORIES, type Category, type Finding, type RiskTier, type Severity, type WorkItemId } from "./contracts.js";
-import { fingerprintKey, STATES, RESUME_TARGETS, type BlockReason, type WorkItem, type WorkState } from "./state.js";
+import {
+  fingerprintKey, PAUSE_CAUSES, STATES, RESUME_TARGETS,
+  type BlockReason, type PausedInfo, type PauseRecord, type WorkItem, type WorkState,
+} from "./state.js";
 import { fileStateStore, type StateStore } from "./store.js";
 
 export const STATE_COMMENT_MARKER = "<!-- factory-state v1 -->";
@@ -60,6 +63,9 @@ export interface PublicState {
   fixed_findings?: string[];
   blocked?: { reason: BlockReason; from: WorkState; notify: boolean; security?: true };
   resolutions?: PublicResolution[];
+  /** Causes, times, ids and logins only, so both are kept as they are (#138). */
+  paused?: PausedInfo;
+  pauses?: PauseRecord[];
   history: { at: string; event: string; from: WorkState; to: WorkState }[];
 }
 
@@ -69,7 +75,7 @@ const BLOCK_REASONS: readonly BlockReason[] = [
 ];
 const EVENTS = [
   "intake_checked", "plan_ready", "build_done", "checks_done", "review_done", "fix_done", "merged",
-  "guard_tripped", "escalate", "resume", "abandon",
+  "guard_tripped", "escalate", "resume", "abandon", "pause", "unpause",
 ];
 const RESOLUTION_REASON = /^(?:label factory:resume-(?:building|checks|fixing)|closed as not planned) on issue #[0-9]{1,9}$/;
 
@@ -122,6 +128,8 @@ export function toPublicState(item: WorkItem): PublicState {
         ...opt("fix_rounds", r.fix_rounds),
       })),
     ),
+    ...opt("paused", item.paused && { ...item.paused }),
+    ...opt("pauses", item.pauses?.map((p) => ({ ...p }))),
     history: item.history.map((h) => ({ at: h.at, event: h.event, from: h.from, to: h.to })),
   };
 }
@@ -156,6 +164,8 @@ export function fromPublicState(p: PublicState): WorkItem {
   if (p.fixed_findings) item.fixed_findings = [...p.fixed_findings];
   if (p.blocked) item.blocked = { ...p.blocked, detail: WITHHELD };
   if (p.resolutions) item.resolutions = p.resolutions.map((r) => ({ ...r }));
+  if (p.paused) item.paused = { ...p.paused };
+  if (p.pauses) item.pauses = p.pauses.map((r) => ({ ...r }));
   return item;
 }
 
@@ -214,6 +224,12 @@ const FINGERPRINT: Check = (v, path, errs) => {
 };
 const STATE = oneOf(STATES);
 
+const CAUSE = oneOf(PAUSE_CAUSES);
+/** A GitHub run or PR number. */
+const GITHUB_ID: Check = (v, path, errs) => {
+  if (!Number.isSafeInteger(v) || (v as number) <= 0) errs.push(`${path}: not an id`);
+};
+
 const PUBLIC_STATE = obj(
   {
     v: oneOf([1]),
@@ -257,6 +273,14 @@ const PUBLIC_STATE = obj(
         { fix_rounds: oneOf(["reset", "keep"]) },
       ),
       200,
+    ),
+    paused: obj({ cause: CAUSE, from: STATE, at: TIME }, { resume_at: TIME, estimated: oneOf([true]), run: GITHUB_ID, pr: GITHUB_ID }),
+    pauses: list(
+      obj(
+        { cause: CAUSE, from: STATE, paused_at: TIME, ended_at: TIME, ended_by: LOGIN, via: oneOf(["schedule", "label", "blocked"]) },
+        { run: GITHUB_ID, pr: GITHUB_ID },
+      ),
+      1000,
     ),
   },
 );
@@ -382,6 +406,11 @@ export function issueCommentStateStore(o: IssueStateStoreOptions): StateStore {
       const nextRes = next.resolutions ?? [];
       if (prevRes.length > nextRes.length || !sameEntries(prevRes, nextRes)) {
         throw new Error(`refusing to save ${item.id}: resolutions are append-only and this save would rewrite them`);
+      }
+      const prevPauses = prev.pauses ?? [];
+      const nextPauses = next.pauses ?? [];
+      if (prevPauses.length > nextPauses.length || !sameEntries(prevPauses, nextPauses)) {
+        throw new Error(`refusing to save ${item.id}: pauses are append-only and this save would rewrite them`);
       }
       await o.api.update(found.comment.id, body);
     },

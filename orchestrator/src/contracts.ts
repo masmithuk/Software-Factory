@@ -177,7 +177,21 @@ export interface Provenance {
     to: "building" | "checks" | "fixing" | "abandoned";
     fix_rounds?: "reset" | "keep";
   }[];
+  /** Times the item waited on a limit (#138). Copy from `WorkItem.pauses`. */
+  pauses?: {
+    cause: PauseCauseName;
+    from: string;
+    paused_at: string;
+    ended_at: string;
+    ended_by: string;
+    via: "schedule" | "label" | "blocked";
+    run?: number;
+    pr?: number;
+  }[];
 }
+
+/** Mirrors PAUSE_CAUSES in state.ts. */
+type PauseCauseName = "rate-limit" | "usage-limit" | "budget" | "credit";
 
 // ---- usage ----
 
@@ -192,7 +206,9 @@ export interface UsageEntry {
   tokens: { input: number; output: number; cache_read?: number; cache_write?: number };
   context_loaded?: string[];
   cost_usd?: number;
-  outcome: "ok" | "failed" | "cap-hit" | "escalated" | "aborted" | "usage_unknown";
+  outcome: "ok" | "failed" | "cap-hit" | "escalated" | "aborted" | "usage_unknown" | "paused" | "resumed";
+  /** Which limit, for `paused` and `resumed` (#138). */
+  pause_cause?: PauseCauseName;
 }
 
 // ---- fingerprint classifier (#10) ----

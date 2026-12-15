@@ -554,12 +554,26 @@ jobs:
         run: |
           bin="$FACTORY_DIR/orchestrator/dist/src/bin"
           item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          # Already paused on a limit (#138): don't try again until it resumes. A gate from before #138 has no pause.js.
+          if [ -f "$bin/pause.js" ]; then
+            code=0
+            node "$bin/pause.js" check --task "$item" --markdown "$REVIEW_DIR/summary.md" --config "$RUNNER_TEMP/repo-config.yml" \
+              --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" || code=$?
+            if [ "$code" -eq 75 ]; then
+              echo "PAUSED=1" >> "$GITHUB_ENV"; exit 1
+            elif [ "$code" -ne 0 ]; then echo "::warning::Could not tell whether $item is paused (exit $code)."; fi
+          fi
           set +e
           node "$bin/usage.js" check --task "$item" --config "$RUNNER_TEMP/repo-config.yml" \
             --store issue --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" > "$REVIEW_DIR/cap.json"
           code=$?
           set -e
           cat "$REVIEW_DIR/cap.json"
+          # The monthly budget pauses; the per-task cap below still blocks (#138).
+          if [ "$code" -ne 0 ] && jq -e '.event.type == "pause"' "$REVIEW_DIR/cap.json" > /dev/null 2>&1; then
+            cp "$REVIEW_DIR/cap.json" "$REVIEW_DIR/limit.json"
+            echo "PAUSED=1" >> "$GITHUB_ENV"; exit 1
+          fi
           if [ "$code" -ne 0 ]; then
             printf '## Factory review: not run\n\nCost cap reached for %s, or its usage records could not be read (see the workflow log). A human needs to decide what happens next.\n' \
               "$item" > "$REVIEW_DIR/summary.md"
@@ -570,6 +584,8 @@ jobs:
         if: env.SKIP_MODEL != '1'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # One quick retry inside a run; `pause.js run` does the rest, with longer waits (#138).
+          CLAUDE_CODE_MAX_RETRIES: "1"
         run: |
           if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
             echo "::error::Add the CLAUDE_CODE_OAUTH_TOKEN repo secret (claude setup-token) to use factory:review."
@@ -579,12 +595,34 @@ jobs:
           echo "MODEL_CALLED=1" >> "$GITHUB_ENV" # from here on the run costs tokens, so it must be recorded
           # Read-only reviewer. Project settings, hooks and MCP servers from the PR are not loaded, and it
           # can't read process or runner files outside the checkout.
-          claude -p --model "$REVIEW_MODEL" --output-format json \
+          # `pause.js run` retries a busy API up to three times, and exits 75 if the run stopped on a limit (#138).
+          pause="$FACTORY_DIR/orchestrator/dist/src/bin/pause.js"
+          retry=()
+          if [ -f "$pause" ]; then retry=(node "$pause" run --limit-out "$REVIEW_DIR/limit.json" --); fi
+          code=0
+          "${retry[@]}" claude -p --model "$REVIEW_MODEL" --output-format json \
             --setting-sources user --strict-mcp-config --no-session-persistence \
             --append-system-prompt "$(cat "$REVIEW_DIR/system.md")" \
             --allowedTools "Read,Grep,Glob" \
             --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Read(//proc/**),Read(//home/runner/.claude/**),Read(//home/runner/.config/**),Read(//home/runner/work/_temp/**)" \
-            < "$REVIEW_DIR/prompt.md" > "$REVIEW_DIR/reply.json"
+            < "$REVIEW_DIR/prompt.md" > "$REVIEW_DIR/reply.json" || code=$?
+          if [ "$code" -eq 75 ] && [ -f "$REVIEW_DIR/limit.json" ]; then echo "PAUSED=1" >> "$GITHUB_ENV"; fi
+          exit "$code"
+
+      # Out of tokens is not a failed review (#138): the work item pauses, its issue says why and what the options
+      # are, and factory-resume.yml runs this job again once the limit has cleared.
+      - name: Pause the work item
+        if: always() && env.PAUSED == '1'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ ! -f "$REVIEW_DIR/limit.json" ]; then echo "Already paused."; exit 0; fi
+          bin="$FACTORY_DIR/orchestrator/dist/src/bin"
+          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          node "$bin/pause.js" apply --task "$item" --limit "$REVIEW_DIR/limit.json" --run "$GITHUB_RUN_ID" --pr "$PR_NUMBER" \
+            --markdown "$REVIEW_DIR/summary.md" --config "$RUNNER_TEMP/repo-config.yml" \
+            --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS"
 
       - name: Check the findings
         id: parse
@@ -624,9 +662,28 @@ jobs:
         run: |
           bin="$FACTORY_DIR/orchestrator/dist/src/bin"
           item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
-          node "$bin/usage.js" record-reply --task "$item" --stage review --model "$REVIEW_MODEL" --reply "$REVIEW_DIR/reply.json" \
+          limit=()
+          if [ -f "$REVIEW_DIR/limit.json" ]; then limit=(--limit "$REVIEW_DIR/limit.json"); fi
+          node "$bin/usage.js" record-reply --task "$item" --stage review --model "$REVIEW_MODEL" --reply "$REVIEW_DIR/reply.json" "${limit[@]}" \
             --store issue --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" ||
             { echo "::error::This review's usage was not recorded, so the cost cap for $item will not count it."; exit 1; }
+
+      # One issue shows everything paused, and warns before the monthly budget runs out (#138). Never fails the review.
+      - name: Update the factory status
+        if: always() && env.SKIP_MODEL != '1'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pause="$FACTORY_DIR/orchestrator/dist/src/bin/pause.js"
+          if [ ! -f "$pause" ]; then exit 0; fi
+          node "$FACTORY_DIR/orchestrator/dist/src/bin/pause.js" status --config "$RUNNER_TEMP/repo-config.yml" \
+            --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" > "$RUNNER_TEMP/status.json" ||
+            { echo "::warning::The factory status issue was not updated."; exit 0; }
+          cat "$RUNNER_TEMP/status.json"
+          if [ "$(jq -r .outcome "$RUNNER_TEMP/status.json")" = created ]; then
+            gh issue pin "$(jq -r .issue "$RUNNER_TEMP/status.json")" --repo "$GITHUB_REPOSITORY" || echo "::warning::Pin the status issue by hand."
+          fi
 
       - name: Post the review
         if: always()
@@ -638,7 +695,10 @@ jobs:
             printf '## Factory review: failed\n\nThe review did not finish; see the workflow log. Treat this PR as unreviewed.\n' > "$REVIEW_DIR/summary.md"
           fi
           cat "$REVIEW_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$REVIEW_DIR/summary.md"
+          # A resumed run that pauses again has already said so here; the item's own issue has the latest.
+          if [ "${PAUSED:-}" != 1 ] || [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$REVIEW_DIR/summary.md"
+          fi
           # One label = one review: remove it so the next review is an explicit request.
           gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$REVIEW_LABEL" || true
 
@@ -658,6 +718,10 @@ jobs:
         env:
           CODE: ${{ steps.parse.outputs.code }}
         run: |
+          # Still red: this PR has not been reviewed, and a green check would say that it had.
+          if [ "${PAUSED:-}" = 1 ]; then
+            echo "::error title=Paused, not failed::Out of tokens for now. The PR comment says why, and when the review carries on."; exit 1
+          fi
           case "$CODE" in
             0) echo "No blocking findings." ;;
             1) echo "::error::Blocking review findings; see the PR comment."; exit 1 ;;

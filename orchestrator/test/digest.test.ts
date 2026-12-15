@@ -2,6 +2,8 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
+import type { UsageEntry } from "../src/contracts.js";
+import { newWorkItem, type WorkItem } from "../src/state.js";
 import {
   buildDigest,
   digestPath,
@@ -94,6 +96,34 @@ describe("weekly digest for the demo week", () => {
 
   it("renders the committed demo report", async () => {
     await expect(renderDigest(await demo())).toMatchFileSnapshot(join(FIX, "expected/weekly-2026-50.md"));
+  });
+
+  describe("paused time (#138)", () => {
+    const pause = { cause: "usage-limit" as const, from: "review" as const, ended_by: "factory", via: "schedule" as const };
+    const item = (extra: Partial<WorkItem>): WorkItem => ({ ...newWorkItem("#30"), state: "review", ...extra });
+    const digest = (workItems: WorkItem[], usage: UsageEntry[] = []) =>
+      buildDigest({ workItems, usage, fingerprints: [], prevention: [], provenance: [] }, W50, DEFAULT_CONFIG, new Date("2026-12-12T00:00:00Z"));
+
+    it("adds up hours by cause, counting only the part inside the week", () => {
+      const d = digest([item({ pauses: [
+        { ...pause, paused_at: "2026-12-06T22:00:00Z", ended_at: "2026-12-07T03:00:00Z" }, // 3 h of it this week
+        { ...pause, paused_at: "2026-12-08T10:00:00Z", ended_at: "2026-12-08T12:30:00Z" },
+        { ...pause, paused_at: "2026-11-01T10:00:00Z", ended_at: "2026-11-01T12:30:00Z" },
+      ] })]);
+      expect(d.paused).toEqual([{ cause: "usage-limit", times: 2, hours: 5.5, work_items: ["#30"], still_paused: [] }]);
+      expect(renderDigest(d)).toContain("| usage-limit | 2 | 5.5 | #30 | - |");
+    });
+
+    it("counts an item that is still paused up to now, and lists it as a risk", () => {
+      const d = digest([item({ state: "paused", paused: { cause: "credit", from: "review", at: "2026-12-11T00:00:00Z" } })]);
+      expect(d.paused).toEqual([{ cause: "credit", times: 1, hours: 24, work_items: ["#30"], still_paused: ["#30"] }]);
+      expect(d.risks).toEqual(["#30 is paused (credit) and needs a person to resume it"]);
+    });
+
+    it("doesn't count pause and resume events as agent runs", () => {
+      const e = { timestamp: "2026-12-08T10:00:00Z", work_item: "#30" as const, stage: "other" as const, task: "resume", model: "none", tokens: { input: 0, output: 0 }, outcome: "resumed" as const, pause_cause: "budget" as const };
+      expect(digest([], [e, { ...e, outcome: "paused" }]).agentRuns.total).toBe(0);
+    });
   });
 
   it("renders an empty week without failing", () => {

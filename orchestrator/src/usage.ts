@@ -9,6 +9,7 @@
 // This module never changes work-item state itself.
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { checkBudget, type BudgetCheck } from "./budget.js";
 import type { FactoryConfig } from "./config.js";
 import { validate, validateJsonl, type UsageEntry, type WorkItemId } from "./contracts.js";
 import type { WorkEvent } from "./state.js";
@@ -62,8 +63,8 @@ export function checkCap(id: WorkItemId, total: number, config: FactoryConfig): 
 }
 
 export type CapCheck =
-  | { ok: true; total: number; cap: number }
-  | { ok: false; /** Unset when the log couldn't be read. */ total?: number; cap: number; event: WorkEvent };
+  | { ok: true; total: number; cap: number; /** Set when `budget.monthly_tokens` is. */ budget?: BudgetCheck }
+  | { ok: false; /** Unset when the log couldn't be read. */ total?: number; cap: number; budget?: BudgetCheck; event: WorkEvent };
 
 /**
  * Pre-call cap check (#71, design §11): run before every agent dispatch.
@@ -71,9 +72,11 @@ export type CapCheck =
  * appended directly, and returns the cost-cap event when the work item is at or
  * over `caps.max_tokens_per_task`. Fails closed: if the log can't be read or a
  * line breaks the contract, the call is refused with a cost-cap event too.
+ * Then the monthly budget (#138): once it is spent the call is refused with a `pause` event instead.
  */
-export async function assertUnderCap(repoRoot: string, id: WorkItemId, config: FactoryConfig): Promise<CapCheck> {
-  return checkSpend(async () => readUsage(usageLogFile(usageRoot(repoRoot))), "the usage log", id, config);
+export async function assertUnderCap(repoRoot: string, id: WorkItemId, config: FactoryConfig, now: Date = new Date()): Promise<CapCheck> {
+  const read = async () => readUsage(usageLogFile(usageRoot(repoRoot)));
+  return withinBudget(await checkSpend(read, "the usage log", id, config), read, "the usage log", id, config, now);
 }
 
 /**
@@ -105,6 +108,33 @@ export async function checkSpend(
   const total = workItemTokens(entries, id);
   const event = checkCap(id, total, config);
   return event ? { ok: false, total, cap, event } : { ok: true, total, cap };
+}
+
+/**
+ * Add the monthly budget (#138) to a cap check that passed. `readAll` gives every work item's usage this month.
+ * A refused cap check stands: over its cap, an item blocks whatever the budget says.
+ * Fails closed: spend that can't be read refuses the call, as for the cap.
+ */
+export async function withinBudget(
+  cap: CapCheck,
+  readAll: () => Promise<readonly UsageEntry[]>,
+  source: string,
+  id: WorkItemId,
+  config: FactoryConfig,
+  now: Date,
+): Promise<CapCheck> {
+  if (!cap.ok || config.budget.monthly_tokens === null) return cap;
+  let budget: BudgetCheck | undefined;
+  try {
+    budget = checkBudget(await readAll(), config, now);
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    const detail = `could not read ${source} to check the monthly budget before ${id}, so the call was refused: ${why}`;
+    return { ...cap, ok: false, event: { type: "guard_tripped", guard: "cost-cap", detail } };
+  }
+  if (!budget) return cap;
+  if (!budget.over) return { ...cap, budget };
+  return { ...cap, ok: false, budget, event: { type: "pause", cause: "budget", resume_at: budget.resume_at } };
 }
 
 /** A pre-call cap check bound to one repo and config (#116). Pass it to code that calls a model. */

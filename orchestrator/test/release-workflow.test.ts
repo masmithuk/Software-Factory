@@ -268,6 +268,7 @@ const CONSUMERS: [string, string][] = [
   ["templates/.github/workflows/factory.yml", "gate-inputs"],
   ["templates/.github/workflows/factory.yml", "review"],
   ["templates/.github/workflows/factory-resolve.yml", "resolve"],
+  ["templates/.github/workflows/factory-resume.yml", "resume"],
 ];
 
 describe("#118 app repos only run a factory pin that passed the live eval", () => {
@@ -298,7 +299,7 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
 
   it("every consumer job runs the same pin-check script, in the template and the live copies", () => {
     const script = step(load(CONSUMERS[0]![0]), "gate-inputs", PIN_STEP).run;
-    for (const [rel, job] of [...CONSUMERS, [".github/workflows/factory.yml", "gate-inputs"], [".github/workflows/factory.yml", "review"], [".github/workflows/factory-resolve.yml", "resolve"]] as [string, string][]) {
+    for (const [rel, job] of [...CONSUMERS, [".github/workflows/factory.yml", "gate-inputs"], [".github/workflows/factory.yml", "review"], [".github/workflows/factory-resolve.yml", "resolve"], [".github/workflows/factory-resume.yml", "resume"]] as [string, string][]) {
       expect(step(load(rel), job, PIN_STEP).run, `${rel} ${job}`).toBe(script);
     }
   });
@@ -369,7 +370,7 @@ describe("#118 app repos only run a factory pin that passed the live eval", () =
   });
 
   it("the templates tell app teams to pin a release, not just a tag", () => {
-    for (const rel of ["templates/.github/workflows/factory.yml", "templates/.github/workflows/factory-resolve.yml"]) {
+    for (const rel of ["templates/.github/workflows/factory.yml", "templates/.github/workflows/factory-resolve.yml", "templates/.github/workflows/factory-resume.yml"]) {
       expect(read(rel), rel).toMatch(/GitHub Release/);
     }
   });

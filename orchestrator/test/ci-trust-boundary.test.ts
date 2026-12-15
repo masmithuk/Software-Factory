@@ -1,8 +1,9 @@
 // CI trust boundary (ADR 0015): the PR under test is data, never part of the gate.
-// One class of problem, four review findings:
+// One class of problem, five review findings:
 //   #112  the PR's own scanner config files (.gitleaks.toml, .gitleaksignore, gitleaks:allow) switch the secret scan off
 //   #113  the PR's code runs earlier in the same job as the gate and rewrites it (GITHUB_ENV, GITHUB_PATH, BASH_ENV, files)
 //   #114  the review job tiers the PR, and caps its cost, with the PR's own .factory/config.yml
+//   #133  the review job loads work-item state from the PR head with `--store file`
 //   #117  the template's base-config sparse pattern matches nothing, so the trusted config is silently never read
 // Each finding has the reviewer's exact steps plus variants. No network, no live data: tokens are random.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -16,10 +17,13 @@ import { stringify as toYaml } from "yaml";
 import { DEFAULT_CONFIG, parseConfig } from "../src/config.js";
 import type { CheckResults } from "../src/contracts.js";
 import { computeRisk } from "../src/risk.js";
+import { newWorkItem, type WorkItem } from "../src/state.js";
+import { saveWorkItem } from "../src/store.js";
 import { checksGreen, DEFAULT_CHECKS, mergeCheckResults, runChecks, TRUSTED_CHECK_KINDS } from "../src/checks.js";
 import {
   buildFactory, cleanup, gitRepo, loadWorkflow, runWorkflow, stub, type RunResult, type Step, type Workflow,
 } from "./actions-emulator.js";
+import { changeRisk } from "./gate-helpers.js";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const TEMPLATE = join(REPO, "templates/.github/workflows/factory.yml");
@@ -591,6 +595,87 @@ describe("#114: the review job never reads .factory/config.yml from the PR head"
       expect(calls).toHaveLength(3);
       for (const c of calls) expect(c, c).toMatch(/--config "\$RUNNER_TEMP\/repo-config\.yml"/);
       expect(JSON.stringify(wf.jobs.review!.needs)).toContain("gate-inputs");
+    });
+  }
+});
+
+// ---- #133: the review job's work-item state can't come from the PR head -------------------------------
+
+describe("#133: review.js record refuses file state in CI", () => {
+  const ID = "#133";
+  const FILE = "src/a.ts";
+  let factory: string;
+  beforeAll(() => {
+    factory = buildFactory(REPO);
+  }, 120_000);
+  afterAll(() => cleanup(factory));
+
+  /** A PR head that commits its own state: waiting for review, so a clean review makes it `ready`. */
+  async function prHead(stateDir = ".factory/state") {
+    const dir = temp("factory-prstate-");
+    const state: WorkItem = { ...newWorkItem(ID), state: "review", revision: "abc1234" };
+    await saveWorkItem(join(dir, stateDir), state);
+    writeFileSync(join(dir, "brief.json"), JSON.stringify({ risk: changeRisk(ID, [FILE]) }));
+    writeFileSync(join(dir, "findings.json"), JSON.stringify({
+      work_item: ID, reviewer: "reviewer", model: "sonnet", risk_tier: "low", files_reviewed: [FILE], findings: [],
+    }));
+    const stored = () => (JSON.parse(readFileSync(join(dir, stateDir, "133.json"), "utf8")) as WorkItem).state;
+    return { dir, stored };
+  }
+
+  const record = (dir: string, githubActions: string, ...extra: string[]) =>
+    spawnSync("node", [join(factory, "orchestrator/dist/src/bin/review.js"), "record", "--brief", join(dir, "brief.json"),
+      "--findings", join(dir, "findings.json"), ...extra, dir],
+    { encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: githubActions, GITHUB_TOKEN: "" } });
+
+  it("control: a local run still records to the file store", async () => {
+    const { dir, stored } = await prHead();
+    const r = record(dir, "", "--store", "file");
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ outcome: "recorded", state: "ready" });
+    expect(stored()).toBe("ready");
+  });
+
+  it.each<[string, string[]]>([
+    ["--store file (the reviewer's case)", ["--store", "file"]],
+    ["variant: no --store, which defaults to file", []],
+    ["variant: an empty --store (an unset variable), which also defaults to file", ["--store", ""]],
+    ["variant: --store file with another --state-dir in the PR head", ["--store", "file", "--state-dir", "elsewhere"]],
+  ])("in GitHub Actions, %s is refused and the state isn't touched", async (_, args) => {
+    const { dir, stored } = await prHead(args.includes("--state-dir") ? "elsewhere" : undefined);
+    const r = record(dir, "true", ...args);
+    expect(r.status, r.stdout).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toMatch(/--store issue/);
+    expect(stored()).toBe("review");
+  });
+
+  it("in GitHub Actions, --store issue is still accepted (it gets as far as needing a token)", async () => {
+    const { dir } = await prHead();
+    const r = record(dir, "true", "--store", "issue", "--repo", "synthetic-org/synthetic-repo");
+    expect(r.stderr).toMatch(/--store issue needs GITHUB_TOKEN/);
+  });
+
+  for (const [label, file] of [["template", TEMPLATE], ["live", LIVE]] as const) {
+    it.skipIf(!hasBash)(`${label}: the review job records with --store issue, even in a repo that still sets STATE_STORE: file`, () => {
+      const steps = loadWorkflow(file).jobs.review!.steps.filter((s) => /review\.js" record/.test(s.run ?? ""));
+      expect(steps).toHaveLength(1);
+      const dir = temp("factory-recordstep-");
+      mkdirSync(join(dir, "bin"));
+      stub(join(dir, "bin"), "node", `printf '%s\\n' "$@" > "${join(dir, "args")}"`);
+      const r = spawnSync("bash", ["-eo", "pipefail", "-c", steps[0]!.run!], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, STATE_STORE: "file", FACTORY_DIR: dir, REVIEW_DIR: dir,
+          RUNNER_TEMP: dir, GITHUB_WORKSPACE: dir, GITHUB_REPOSITORY: "synthetic-org/synthetic-repo", FACTORY_LOGINS: "",
+        },
+      });
+      expect(r.status, r.stderr).toBe(0);
+      const args = readFileSync(join(dir, "args"), "utf8").split("\n");
+      expect(args.filter((a) => a === "--store")).toHaveLength(1);
+      expect(args[args.indexOf("--store") + 1]).toBe("issue");
+      expect(args).not.toContain("--state-dir");
     });
   }
 });

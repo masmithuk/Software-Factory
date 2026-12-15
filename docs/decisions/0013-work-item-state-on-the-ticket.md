@@ -28,7 +28,8 @@ JSON between `<!-- factory-state v1 -->` and `<!-- /factory-state -->`.
   keep reads back as "(withheld: not kept in public state)".
 - Local runs push state to the issue when an item escalates (`escalate(…, { pushState })`), so a
   CI resume can pick it up. The local token must belong to a factory account listed in `FACTORY_LOGINS`.
-- The #58 resolve workflow and the #20 review workflow use the issue-comment store (`STATE_STORE: issue`).
+- The #58 resolve workflow (`STATE_STORE: issue`) and the #20 review workflow use the issue-comment store.
+  The review workflow has no other option: file state there would come from the PR head (#133, ADR 0015).
 
 ## Consequences
 Needs only `issues: write`: no state commits, no `contents: write`, no external store. State survives

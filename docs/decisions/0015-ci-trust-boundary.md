@@ -21,6 +21,8 @@ head. The PR head is only ever the thing under test.
   base branch and passes it on as **job outputs**. Only that job can set them. A base config the
   checkout failed to produce fails the job; no base config gives the defaults. `review.js prompt` and
   `record`, and `usage.js check`, take it with `--config`. A `--config` file that doesn't exist is an error.
+- **Work-item state**: the review job always records with `--store issue` (ADR 0013), and `review.js record`
+  refuses the file store in GitHub Actions, whatever `--state-dir` says: it would be read from the PR head (#133).
 - **Scanner config**: the secret scan always runs with the factory's `orchestrator/scanners/gitleaks.toml`
   (`--config`, which beats a `.gitleaks.toml` in the tree and the `GITLEAKS_CONFIG*` variables) and
   `--ignore-gitleaks-allow`. gitleaks always reads `<scanned folder>/.gitleaksignore` and no flag turns
@@ -48,7 +50,7 @@ config or verdict. CI takes four jobs instead of one: a few minutes more runner 
 `demo-app/.gitleaks.toml` is gone; local runs that build first may flag `.next/` (delete it first).
 SAST suppressions in the tree (`.semgrepignore`, `nosemgrep`) still work, as the pinned semgrep can't
 ignore them; they make a PR high risk instead. Not covered here, and tracked separately: the cost cap
-counts `.factory/usage.jsonl` from the PR head, and `STATE_STORE: file` reads state from the PR head.
+counts `.factory/usage.jsonl` from the PR head (#132).
 Tests: `orchestrator/test/ci-trust-boundary.test.ts` runs the workflow's real step scripts in a small
 Actions emulator (`actions-emulator.ts`) with each attack as a `postinstall`, and the real gitleaks
 where installed.

@@ -13,6 +13,8 @@
 //     Applies the review to the stored work item (#98): `review_done` through the gate, saved back to the
 //     store (`--store issue`: the state comment on the work item's issue, ADR 0013). Prints a
 //     RecordReviewResult JSON. Skipped if the item has no stored state or isn't waiting for review.
+//     `--store file` (the default) is for local runs: in GitHub Actions it's refused, because the folder
+//     it reads is the PR head, so the PR would supply its own state (#133, ADR 0015).
 // --config: read settings from this file instead of <repoRoot>/.factory/config.yml. CI passes the base
 // branch's copy, so the PR under review can't set its own tier rules or escalation (#114, ADR 0015).
 // Exit 0: no blocking findings (record: recorded or skipped). Exit 1: blocking findings (record: the gate
@@ -129,6 +131,10 @@ function parse(values: Record<string, string | undefined>): number {
 
 async function record(values: Record<string, string | undefined>, root: string): Promise<number> {
   if (!values.brief || !values.findings) throw new UsageError("record needs --brief and --findings");
+  // Refused whatever --state-dir says: a path check could be fooled by a symlink in the PR (#133).
+  if (process.env.GITHUB_ACTIONS === "true" && (values.store || "file") === "file") {
+    throw new UsageError("record can't use file state in GitHub Actions: the PR under review could supply it. Use --store issue");
+  }
   const saved = JSON.parse(readFileSync(resolve(values.brief), "utf8")) as { risk: RiskResult };
   const findings: unknown = JSON.parse(readFileSync(resolve(values.findings), "utf8"));
   let store;

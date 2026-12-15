@@ -21,6 +21,15 @@ head. The PR head is only ever the thing under test.
   base branch and passes it on as **job outputs**. Only that job can set them. A base config the
   checkout failed to produce fails the job; no base config gives the defaults. `review.js prompt` and
   `record`, and `usage.js check`, take it with `--config`. A `--config` file that doesn't exist is an error.
+- **Records** (#132, #133): the review job takes usage history and work-item state only from comments the
+  factory's own accounts wrote on the work item's issue (ADR 0013's trust rule), never from files in the PR.
+  - *Usage*: each CI agent run adds one `<!-- factory-usage v1 -->` comment holding one usage entry (ids and
+    numbers only), however the run ended; a run that can't be recorded fails the job. `usage.js check
+    --store issue` sums them. One comment per run, never edited, so parallel runs can't lose each other's
+    spend. A factory record that doesn't validate refuses the call. The base branch's copy of
+    `.factory/usage.jsonl` isn't read: the log is never committed, so there is none.
+  - *State*: `review.js record` always uses `--store issue`; the workflow's `STATE_STORE` setting is gone.
+  - Both commands refuse the file store when `GITHUB_ACTIONS` is set, including by default or omission.
 - **Scanner config**: the secret scan always runs with the factory's `orchestrator/scanners/gitleaks.toml`
   (`--config`, which beats a `.gitleaks.toml` in the tree and the `GITLEAKS_CONFIG*` variables) and
   `--ignore-gitleaks-allow`. gitleaks always reads `<scanned folder>/.gitleaksignore` and no flag turns
@@ -37,7 +46,7 @@ head. The PR head is only ever the thing under test.
   unverified results are `error`, never `pass`. It always runs, because a skipped required check passes.
   It also runs the `Never-paths` check (ADR 0014), which reads the PR's file list from the API.
 - **Built-in high risk**: a change to `**/.factory/config.yml`, `**/.factory/data-clearance.yml`,
-  `**/.gitleaks.toml`, `**/.gitleaksignore`, `**/.semgrepignore`, `**/.npmrc` or `.github/workflows/**`,
+  `**/.factory/usage.jsonl`, `**/.gitleaks.toml`, `**/.gitleaksignore`, `**/.semgrepignore`, `**/.npmrc` or `.github/workflows/**`,
   or an added `nosemgrep` / `nosem` comment, is `high` whatever `risk.paths` says (reasons
   `gate-config`, `scan-suppression`). The PR's own config can't be trusted to tier the PR that changes it.
 
@@ -47,8 +56,14 @@ checks have always been the PR's code judging itself. They can't reach the secre
 config or verdict. CI takes four jobs instead of one: a few minutes more runner time, no model calls.
 `demo-app/.gitleaks.toml` is gone; local runs that build first may flag `.next/` (delete it first).
 SAST suppressions in the tree (`.semgrepignore`, `nosemgrep`) still work, as the pinned semgrep can't
-ignore them; they make a PR high risk instead. Not covered here, and tracked separately: the cost cap
-counts `.factory/usage.jsonl` from the PR head, and `STATE_STORE: file` reads state from the PR head.
-Tests: `orchestrator/test/ci-trust-boundary.test.ts` runs the workflow's real step scripts in a small
+ignore them; they make a PR high risk instead.
+Committing a usage log now fails `Never-paths`, like work-item state. In CI the cap counts CI runs only:
+runs on a developer's machine stay in that machine's log, which CI has never been able to see. A run whose
+reply is lost (killed, timed out) is recorded as `usage_unknown` with 0 tokens, so the total is a lower bound.
+Not covered here: the work item comes from `Closes #n` in the PR body, so whoever can edit the body can point
+the review at an item with no spend. `factory-resolve.yml` keeps `STATE_STORE: file`; it runs on issue events
+from the default branch, never on a PR head.
+Tests: `orchestrator/test/ci-trusted-records.test.ts` runs the real review job against a fake comment API;
+`orchestrator/test/ci-trust-boundary.test.ts` runs the workflow's real step scripts in a small
 Actions emulator (`actions-emulator.ts`) with each attack as a `postinstall`, and the real gitleaks
 where installed.

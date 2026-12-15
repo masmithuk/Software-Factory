@@ -247,7 +247,7 @@ Context:
 - Stable prompt prefixes for caching.
 
 Policing:
-- Each run appends to `.factory/usage.jsonl` (stage, task, model, tokens, outcome).
+- Each run appends to `.factory/usage.jsonl` (stage, task, model, tokens, outcome). In CI each run is recorded as a factory comment on the work item's issue instead, and the cap counts those (ADR 0015).
 - Hitting a cap escalates rather than continuing.
 - Weekly digest reports cost per merged PR, fix rounds per PR, aborted runs.
 

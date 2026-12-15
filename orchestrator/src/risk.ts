@@ -33,13 +33,14 @@ export interface ScanSuppression {
 
 /**
  * Files that configure the gate itself rather than the app (#112, #114, ADR 0015): the factory config, data
- * clearance, the scanners' own config and ignore files, npm settings that `npm audit` reads, and workflows.
+ * clearance, the usage log (#132), the scanners' own config and ignore files, npm settings that `npm audit` reads, and workflows.
  * A change to any of them is high, whatever `risk.paths` says, because the PR's own config can't be trusted
  * to tier the PR that changes it. Built in, not configurable.
  */
 export const GATE_CONFIG_PATHS = [
   "**/.factory/config.yml",
   "**/.factory/data-clearance.yml",
+  "**/.factory/usage.jsonl",
   "**/.gitleaks.toml",
   "**/.gitleaksignore",
   "**/.semgrepignore",

@@ -73,10 +73,23 @@ export type CapCheck =
  * line breaks the contract, the call is refused with a cost-cap event too.
  */
 export async function assertUnderCap(repoRoot: string, id: WorkItemId, config: FactoryConfig): Promise<CapCheck> {
+  return checkSpend(() => readUsage(join(repoRoot, USAGE_LOG)), USAGE_LOG, id, config);
+}
+
+/**
+ * `assertUnderCap` for usage read from anywhere, e.g. the work item's issue in CI (#132).
+ * `source` names it in the refusal when `read` throws.
+ */
+export async function checkSpend(
+  read: () => Promise<readonly UsageEntry[]>,
+  source: string,
+  id: WorkItemId,
+  config: FactoryConfig,
+): Promise<CapCheck> {
   const cap = config.caps.max_tokens_per_task;
-  let entries: UsageEntry[];
+  let entries: readonly UsageEntry[];
   try {
-    entries = await readUsage(join(repoRoot, USAGE_LOG));
+    entries = await read();
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     return {
@@ -85,7 +98,7 @@ export async function assertUnderCap(repoRoot: string, id: WorkItemId, config: F
       event: {
         type: "guard_tripped",
         guard: "cost-cap",
-        detail: `could not read ${USAGE_LOG} to check ${id} against its cap, so the call was refused: ${why}`,
+        detail: `could not read ${source} to check ${id} against its cap, so the call was refused: ${why}`,
       },
     };
   }

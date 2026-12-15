@@ -46,7 +46,6 @@ env:
   FACTORY_REPO: masmithuk/software-factory      # per-repo
   FACTORY_REF: v0.1.0                           # per-repo: a released tag or its SHA, never a branch (#118)
   REVIEW_LABEL: factory:review
-  STATE_STORE: issue                            # per-repo: issue (state comment on the work item's issue) or file
   FACTORY_LOGINS: ""                            # per-repo: comma-separated accounts the factory acts as
   REVIEW_MODEL: sonnet
   # Prompts bigger than this are not sent (roughly 75k tokens). Split the PR instead (design §11).
@@ -544,22 +543,25 @@ jobs:
             echo "SKIP_MODEL=1" >> "$GITHUB_ENV"
           fi
 
-      # Pre-call cost cap (#71, design §11): counts every run in .factory/usage.jsonl, hook rows included.
-      # Fails closed: over the cap, or a log that can't be read, means no model call.
+      # Pre-call cost cap (#71, design §11): counts the CI runs recorded on the work item's issue by the
+      # factory's own accounts, never .factory/usage.jsonl from the PR head (#132, ADR 0015).
+      # Fails closed: over the cap, or records that can't be read, means no model call.
       - name: Check the cost cap
         if: env.SKIP_MODEL != '1'
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           bin="$FACTORY_DIR/orchestrator/dist/src/bin"
           item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
           set +e
-          node "$bin/usage.js" check --task "$item" --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE" > "$REVIEW_DIR/cap.json"
+          node "$bin/usage.js" check --task "$item" --config "$RUNNER_TEMP/repo-config.yml" \
+            --store issue --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" > "$REVIEW_DIR/cap.json"
           code=$?
           set -e
           cat "$REVIEW_DIR/cap.json"
           if [ "$code" -ne 0 ]; then
-            printf '## Factory review: not run\n\nCost cap reached for %s, or the usage log could not be read (see the workflow log). A human needs to decide what happens next.\n' \
+            printf '## Factory review: not run\n\nCost cap reached for %s, or its usage records could not be read (see the workflow log). A human needs to decide what happens next.\n' \
               "$item" > "$REVIEW_DIR/summary.md"
             exit 1
           fi
@@ -574,6 +576,7 @@ jobs:
             exit 1
           fi
           npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          echo "MODEL_CALLED=1" >> "$GITHUB_ENV" # from here on the run costs tokens, so it must be recorded
           # Read-only reviewer. Project settings, hooks and MCP servers from the PR are not loaded, and it
           # can't read process or runner files outside the checkout.
           claude -p --model "$REVIEW_MODEL" --output-format json \
@@ -604,12 +607,26 @@ jobs:
           set +e
           node "$FACTORY_DIR/orchestrator/dist/src/bin/review.js" record \
             --brief "$REVIEW_DIR/brief.json" --findings "$REVIEW_DIR/findings.json" \
-            --store "$STATE_STORE" --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" \
+            --store issue --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" \
             --config "$RUNNER_TEMP/repo-config.yml" "$GITHUB_WORKSPACE" > "$REVIEW_DIR/record.json"
           code=$?
           set -e
           cat "$REVIEW_DIR/record.json"
           if [ "$code" -ne 0 ]; then echo "::warning::Review not recorded on the work item (exit $code); its state is unchanged."; fi
+
+      # The cap above only counts what is recorded here, so this runs however the review ended, and a run that
+      # can't be recorded fails the job.
+      - name: Record the run's usage
+        if: always() && env.MODEL_CALLED == '1'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          bin="$FACTORY_DIR/orchestrator/dist/src/bin"
+          item=$(node "$bin/review.js" work-item --pr-number "$PR_NUMBER" --pr-body-file "$RUNNER_TEMP/pr-body.md")
+          node "$bin/usage.js" record-reply --task "$item" --stage review --model "$REVIEW_MODEL" --reply "$REVIEW_DIR/reply.json" \
+            --store issue --repo "$GITHUB_REPOSITORY" --factory-logins "$FACTORY_LOGINS" ||
+            { echo "::error::This review's usage was not recorded, so the cost cap for $item will not count it."; exit 1; }
 
       - name: Post the review
         if: always()

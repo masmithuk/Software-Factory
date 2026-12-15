@@ -1,0 +1,149 @@
+# Operations: costs, problems and releases
+
+**On this page:** [Costs](#costs-and-caps) · [Token log](#reading-usagejsonl) · [Data guard](#when-the-live-data-guard-trips) · [Common errors](#common-errors-and-fixes) · [Updating](#update-the-factory-version-in-your-repo) · [Releasing](#release-a-new-factory-version)
+
+Commands that use `$FACTORY` and `$APP` need those set as in [step 2 of setup](getting-started.md#2-pick-a-release-and-get-the-factory).
+
+## Costs and caps
+
+| What | Uses tokens? |
+|---|---|
+| Checks on every PR | No |
+| The hooks, digest and `explain` command | No |
+| Your Claude Code sessions | Yes |
+| Each `factory:review` label | Yes: one review |
+| Releasing the factory | Yes: a full live eval |
+
+On a Pro or Max plan this comes out of your plan's allowance, not a separate bill. CI reviews use the allowance of whoever made the token.
+
+**The cap.** Each ticket may use 200,000 tokens by default (`caps.max_tokens_per_task`). Input, output and cache writes count. Cache reads don't. There are two separate counts:
+
+| Where | What's counted | What happens at the cap |
+|---|---|---|
+| Your machine | Sessions on a branch with the ticket number, from `.factory/usage.jsonl` | Claude can't start any more subagents. **Your main session isn't stopped**, so keep an eye on it |
+| CI | Reviews, from comments the factory leaves on the ticket. Don't edit or delete them | The review doesn't run, and the PR comment says why |
+
+**To spend less:** keep tickets small, use a fresh session for each one, get the checks green before asking for a review, and batch your fixes into one push before asking again. A PR whose review prompt is over 300,000 bytes isn't reviewed at all: split it.
+
+**If you hit the cap,** the ticket is usually too big. Split it. Raising the cap is a config change, in a PR.
+
+## Reading `usage.jsonl`
+
+`.factory/usage.jsonl` is on your machine only. The plugin adds a line after each run:
+
+```json
+{"timestamp":"2026-12-14T09:00:00Z","work_item":"#42","stage":"build","task":"session","model":"sonnet","tokens":{"input":1000,"output":500,"cache_read":9000,"cache_write":200},"outcome":"ok"}
+```
+
+It holds ids and numbers, never what you or Claude wrote. An `outcome` of `usage_unknown` means a run happened but its tokens couldn't be read, so the real total is higher.
+
+Where does one ticket stand against its cap?
+
+```sh
+cd "$FACTORY" && npm run -s usage -w orchestrator -- check --task '#42' "$APP"
+```
+
+Total for every ticket:
+
+```sh
+cd "$APP"
+jq -s 'group_by(.work_item)[] | {work_item: .[0].work_item, runs: length, counted: (map(.tokens | .input + .output + (.cache_write // 0)) | add)}' .factory/usage.jsonl
+```
+
+## When the live-data guard trips
+
+Claude says it was blocked by the **Live-data guard**, and what kind of data it thinks it saw. It never repeats the value.
+
+1. **Stop.** Don't ask Claude to try another way, and don't paste the data into the chat.
+2. **Look at the log** yourself, in your own terminal. It gives the file, line and type, never the value:
+   ```sh
+   tail -n 5 .factory/data-guard.log | jq .
+   ```
+3. **Decide:**
+
+| It is | Do this |
+|---|---|
+| Real, or you're not sure | Treat it as a data incident. See [If real data gets in](safety.md#if-real-data-gets-in) |
+| Made up, in a test | Change it to a value that can't be real, such as an `example.com` email. This is nearly always the right fix |
+| Made up, and has to look real | Put it in a folder with a `.synthetic` marker. You add the marker, in its own PR |
+| A false alarm in a file you can't change | [Clear it with a PR](safety.md#to-clear-data-that-only-looks-real) |
+
+The type `unresolved-read-path` isn't about data. The guard couldn't tell which file a command would read, for example because of a `*` or a variable. Ask Claude to use the exact file name.
+
+## Common errors and fixes
+
+### In CI
+
+| You see | Why | Fix |
+|---|---|---|
+| `FACTORY_REF … is not a factory release that passed the live eval` | That version was never released | Use one from `gh release list --repo masmithuk/software-factory --exclude-drafts --exclude-pre-releases`. If there are none, a maintainer needs to [release one](#release-a-new-factory-version) |
+| `.claude/settings.json pins the factory plugin to …, but FACTORY_REF is …` | The two versions differ | Make them the same, in `factory-resolve.yml` too |
+| `No verified results from trusted-scans` | An earlier job failed, so there was nothing to trust | Open `gate-inputs` and `trusted-scans`, and fix the first red one |
+| A check is `error` with `output is not JSON` | The tool isn't installed, or didn't print its report in the format expected | Fix the command or turn the check off: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
+| `lint` or `unit-tests` reports files in `.factory-tool/`, or far more tests than you have | Your tool is checking the factory's own code | Make it skip that folder: [Set the checks](getting-started.md#4-set-the-checks-for-your-app) |
+| You fixed the config in the PR and it's still red | CI reads the config from `main` | Merge the config change first, in its own PR |
+| `runtime file, written by the hooks or the orchestrator; never commit it` | A local file was committed | `git rm --cached <file>`, and check [`.gitignore`](getting-started.md#3-copy-the-files-into-your-repo) |
+| `data clearance must be changed in its own PR` | A `.synthetic` marker or the clearance file is mixed in with other changes | Move it to its own PR |
+| `secret-scan` fails | Something looks like a password or token | If it's real, **revoke it first**, then remove it. It's still in git history |
+| `secret-scan` fails because of `.gitleaksignore` | That file could hide secrets | Delete it |
+| `npm ci` fails | No `package-lock.json`, or it's out of date | Run `npm install` and commit the lock file |
+
+### Agent review
+
+| You see | Fix |
+|---|---|
+| `Add the CLAUDE_CODE_OAUTH_TOKEN repo secret` | Run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` |
+| `agent-review` is skipped after you added the label | The checks were red, or the PR is from a fork. Forks never get the secret |
+| **Factory review: not run**, too large | Split the PR |
+| **Factory review: not run**, cost cap | See [Costs and caps](#costs-and-caps) |
+| **Factory review: could not be read** | The reply didn't make sense, so it was thrown away. Add the label again |
+| `Review not recorded on the work item` or "no stored state" in the log | Expected for now. The review itself still counts |
+
+### On your machine
+
+| You see | Why | Fix |
+|---|---|---|
+| Claude can't run any commands, or won't start | The sandbox isn't available | Type `/sandbox`. Install what it lists ([step 1](getting-started.md#1-what-you-need)). On Windows, use WSL2 |
+| `Blocked … on protected path` | Agents can't change that file | Make the edit yourself |
+| `changing main directly is not allowed` | You're on `main` | `git switch -c feat/<n>-short-name` |
+| `git fetch` or `git pull` fails for Claude | Agents can't move `origin`'s branches | Run it yourself, in another terminal |
+| `update_ref failed` after a push | The sandbox stopped git noting the push locally | Nothing: the push worked. `git fetch` yourself to tidy up |
+| `.git is a file (a worktree or submodule)` | The sandbox can't protect a worktree | Use a normal clone |
+| `Files changed since the last passing test run` | Claude tried to finish without testing | Let it run the tests. It looks for commands such as `npm test` or `npm run check` |
+| `Blocked Task` or `Blocked Agent`, with `cost-cap` | The ticket hit its cap | See [Costs and caps](#costs-and-caps) |
+| The plugin isn't in `claude plugin list` | It's installed per clone | Repeat [step 8](getting-started.md#8-install-the-plugin) |
+| A factory command shows nothing, or zero | You left out the path to your app | Add `"$APP"` at the end |
+
+## Update the factory version in your repo
+
+1. Read the release notes: `gh release view <version> --repo masmithuk/software-factory`.
+2. On a branch, set the new version in `.claude/settings.json`, `factory.yml` and `factory-resolve.yml`. [Step 3 of setup](getting-started.md#3-copy-the-files-into-your-repo) has the commands. Do it yourself: agents can't edit these.
+3. Get the new templates: clone the new version as in [step 2](getting-started.md#2-pick-a-release-and-get-the-factory), into a new folder. Compare its `templates/` with your files, and bring over anything new. Keep your `# per-repo` lines.
+4. Open a PR, get it green and merge it. It's high risk, so [sign it off](using-the-factory.md#what-the-risk-tier-means-for-you).
+5. Everyone then repeats [step 8](getting-started.md#8-install-the-plugin) with the new version and starts a new session.
+
+## Release a new factory version
+
+This part is for maintainers of the **factory's own repo**, not your app.
+
+A version can only be used once it has passed the **live eval**: a real reviewer is run against planted bugs, and must catch at least 80% of them, while the data guard must block every planted sample. The release workflow does that, then creates the tag and the GitHub release together. **Never create a `v*` tag by hand.** Nothing will accept it, and the number is used up.
+
+**It spends tokens**: one review for each planted bug and each clean example.
+
+1. **Check the secret.** `gh secret list --repo masmithuk/software-factory` should show `CLAUDE_CODE_OAUTH_TOKEN`. If not, add it as in [step 9 of setup](getting-started.md#9-set-up-github).
+2. **Set the version.** In a PR, put the new number in:
+   - `.claude-plugin/marketplace.json` (three places)
+   - both `plugins/*/.claude-plugin/plugin.json` files
+   - `FACTORY_VERSION` in `orchestrator/src/index.ts`
+   - the pins in `templates/`: `.claude/settings.json`, `factory.yml` and `factory-resolve.yml`
+
+   Run `npm run check`, then merge. For the first release, v0.1.0, these are already set.
+3. **Try the free eval first:** `npm ci && npm ci --prefix demo-app && npm run eval -w evals`. It replays recorded reviews, so it uses no tokens.
+4. **Release** from `main`:
+   ```sh
+   gh workflow run release.yml --repo masmithuk/software-factory --ref main -f version=v0.1.0
+   gh run watch --repo masmithuk/software-factory
+   ```
+5. **Check it:** `gh release view v0.1.0 --repo masmithuk/software-factory` should list `evals-latest.json`.
+
+If the eval fails, no tag is made. Download the `release-eval` file from the run to see what was missed, fix that in a PR, and run it again with the same number. Don't lower the bar to get a release out.

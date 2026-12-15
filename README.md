@@ -4,6 +4,15 @@ A safe, cost-aware agentic software factory built on Claude Code.
 
 Agents plan, build, review and fix; a deterministic orchestrator owns the gate; humans approve plans and risks, and stay accountable for every change. No live data, ever.
 
+**Want to use it?** Start with [Getting started](docs/guide/getting-started.md), then:
+
+- [Using the factory](docs/guide/using-the-factory.md): the everyday flow, from ticket to merge
+- [Configuration](docs/guide/configuration.md): every setting
+- [Operations](docs/guide/operations.md): costs, common errors, releasing
+- [Safety](docs/guide/safety.md): the rules that never bend, on one page
+
+**Want to work on it?**
+
 - Design: [docs/design.md](docs/design.md)
 - Decisions: [docs/decisions/](docs/decisions/)
 
@@ -63,6 +72,8 @@ flowchart LR
 ```
 /plugin install factory-core --marketplace masmithuk/software-factory
 ```
+
+That gets the latest code, which is fine for a look around. To set up a repo, pin a release instead: see [Getting started](docs/guide/getting-started.md).
 
 Enterprise add-on (requires factory-core):
 

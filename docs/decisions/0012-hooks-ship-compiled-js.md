@@ -11,7 +11,7 @@ Claude Code plugins have no install-time build step. Hooks are written in strict
 - `hooks.json` points only at `dist/**/*.js`. Hooks have **no runtime dependencies** (Node built-ins only), so `dist/` runs without `npm install`.
 - `npm run check` (and CI) runs `scripts/check-hooks-dist.mjs`, which rebuilds every package with a `tsconfig.build.json` into a temp folder. It fails if the committed `dist/` differs.
 
-## Safety hooks fail closed (amended 2026-12-11, #29)
+## Safety hooks fail closed (amended 2026-12-11, #29; extended to unknown tools and unreadable inputs by ADR 0016)
 Claude Code blocks a tool call only on exit code 2. Any other exit, a crash before our code runs, or a hook timeout lets the action through. So every safety hook must fail closed:
 - Each `src/bin/*.ts` entry imports only `fail-closed.ts` (Node built-ins only) and loads the real hook with a dynamic `import()`. A module that won't load, or syntax an old Node can't parse, then still blocks.
 - The launcher blocks with exit 2 and a `[factory:<hook>] … Blocking to be safe` message on: load failure, thrown or async errors, unhandled rejections, any exit code other than 0 or 2, ending without a decision, and running past a 25s watchdog (under the 30s `hooks.json` timeout). The environment may shorten the watchdog (tests do), never lengthen it.

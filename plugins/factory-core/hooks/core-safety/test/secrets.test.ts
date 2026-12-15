@@ -36,7 +36,7 @@ describe("secretGuard", () => {
   });
 
   it("allows ordinary content and unrelated tools", () => {
-    expect(secretGuard({ tool_name: "Write", tool_input: { content: "export const a = 1;" } }).decision).toBe("allow");
+    expect(secretGuard({ tool_name: "Write", tool_input: { file_path: "a.ts", content: "export const a = 1;" } }).decision).toBe("allow");
     expect(secretGuard({ tool_name: "Read", tool_input: { file_path: "x" } }).decision).toBe("allow");
   });
 });

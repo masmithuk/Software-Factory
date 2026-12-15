@@ -21,6 +21,7 @@ export * from "./checks.js";
 export * from "./escalation.js";
 export * from "./issue-resolution.js";
 export * from "./usage.js";
+export * from "./usage-log.js";
 export * from "./usage-store.js";
 export * from "./usage-args.js";
 export * from "./provenance.js";

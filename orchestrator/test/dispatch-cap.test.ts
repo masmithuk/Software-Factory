@@ -3,12 +3,13 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type FactoryConfig } from "../src/config.js";
 import { classifyFailures, type ClassifyRequest } from "../src/fingerprints.js";
-import { capGuard, USAGE_LOG } from "../src/usage.js";
+import { capGuard } from "../src/usage.js";
+import { usageLogFile } from "../src/usage-log.js";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const cfg = (cap: number): FactoryConfig => ({ ...DEFAULT_CONFIG, caps: { max_tokens_per_task: cap } });
@@ -32,14 +33,22 @@ const request: ClassifyRequest = {
 
 describe("classifyFailures checks the cap before calling the model (#116)", () => {
   let dir: string;
+  let base: string;
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "dispatch-cap-"));
-    await mkdir(join(dir, ".factory"), { recursive: true });
+    base = await mkdtemp(join(tmpdir(), "dispatch-cap-"));
+    dir = join(base, "repo");
+    await mkdir(dir);
+    await mkdir(join(base, "home"));
+    vi.stubEnv("HOME", join(base, "home")); // the usage log lives in the home folder (#142)
+    await mkdir(dirname(usageLogFile(dir)), { recursive: true });
   });
-  afterEach(() => rm(dir, { recursive: true, force: true }));
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(base, { recursive: true, force: true });
+  });
 
   it("variant: refuses over the cap without calling the runner, and returns the cost-cap event", async () => {
-    await writeFile(join(dir, USAGE_LOG), hookRow("#116", 150_000) + hookRow("#116", 60_000));
+    await writeFile(usageLogFile(dir), hookRow("#116", 150_000) + hookRow("#116", 60_000));
     let called = false;
     const r = await classifyFailures(request, async () => {
       called = true;
@@ -52,7 +61,7 @@ describe("classifyFailures checks the cap before calling the model (#116)", () =
   });
 
   it("variant: refuses when the log can't be read (fails closed)", async () => {
-    await writeFile(join(dir, USAGE_LOG), "{not json\n");
+    await writeFile(usageLogFile(dir), "{not json\n");
     let called = false;
     const r = await classifyFailures(request, async () => {
       called = true;
@@ -63,7 +72,7 @@ describe("classifyFailures checks the cap before calling the model (#116)", () =
   });
 
   it("calls the runner under the cap", async () => {
-    await writeFile(join(dir, USAGE_LOG), hookRow("#116", 1_000) + hookRow("#7", 900_000));
+    await writeFile(usageLogFile(dir), hookRow("#116", 1_000) + hookRow("#7", 900_000));
     let called = false;
     await classifyFailures(request, async () => {
       called = true;

@@ -156,9 +156,9 @@ models:
 
 **Rule: never use live data. Warn and ignore any data that might be real unless explicitly cleared.**
 
-Layer 0 — OS sandbox ([ADR 0014](decisions/0014-sandbox-and-ci-enforce-never-paths.md)): agent Bash runs in Claude Code's sandbox (`sandbox` in `.claude/settings.json`: enabled, `failIfUnavailable`, no unsandboxed escape). The kernel makes the trust anchors read-only to Bash and everything it starts, whatever the command text: origin's refs, `packed-refs`, replace refs, `.git/config` and `.git/hooks`, the clearance file, the guard log, `.factory/state/` and the Claude settings files. A `SessionStart` hook creates `.git/packed-refs` so git works under it.
+Layer 0 — OS sandbox ([ADR 0014](decisions/0014-sandbox-and-ci-enforce-never-paths.md)): agent Bash runs in Claude Code's sandbox (`sandbox` in `.claude/settings.json`: enabled, `failIfUnavailable`, no unsandboxed escape). The kernel makes the trust anchors read-only to Bash and everything it starts, whatever the command text: origin's refs, `packed-refs`, replace refs, `.git/config` and `.git/hooks`, the clearance file, the guard log, `.factory/state/` and the Claude settings files. The preflight hook creates `.git/packed-refs` so git works under it, and refuses every tool call in a layout the denies can't cover, such as a worktree.
 
-Layer 1 — hooks (deterministic, a first line of defence). They match tool inputs and command text, so they can be bypassed: an interpreter one-liner, a script written to disk and run, or `sh -c "$(printf …)"` builds paths and commands at run time (#115). Layer 0 covers Bash; the hooks are the only control for the file tools (`Write`, `Edit`, …), which run outside the sandbox.
+Layer 1 — hooks (deterministic, a first line of defence). They run before every tool and refuse any tool they don't know, including MCP tools ([ADR 0016](decisions/0016-guards-deny-by-default.md)). They match tool inputs and command text, so they can be bypassed: an interpreter one-liner, a script written to disk and run, or `sh -c "$(printf …)"` builds paths and commands at run time (#115). Layer 0 covers Bash; the hooks are the only control for the file tools (`Write`, `Edit`, …), which run outside the sandbox.
 - Scan files an agent reads or writes, shell commands, and tool outputs, for real-looking personal data (UK GDPR sense): NI numbers, email addresses, phone numbers, postcodes, vehicle registrations, card/bank numbers and IBANs, bulk lists of names, IP addresses, GPS coordinates, device/cookie/advertising IDs, NHS numbers, passport and driving licence numbers, dates of birth.
 - Photo, video, audio and other files that can't be scanned as text are treated as live.
 - Reads are blocked *before* content reaches the agent, whichever tool does them: `Read`, content-mode `Grep`, and files named in `Bash` commands (`cat`, `head`, `grep -r`, `rg`, `jq < file`, …; folders given to recursive searches are walked). A reading command whose paths can't be worked out (globs, `$VAR`, `$(…)`, `xargs`) is blocked as uncertain. Known gaps, caught only afterwards by the PostToolUse scan of the output: content reached without a path in the command (`git show REF:path`, a script that opens files itself, `find -exec`) and MCP tools.
@@ -247,7 +247,7 @@ Context:
 - Stable prompt prefixes for caching.
 
 Policing:
-- Each run appends to `.factory/usage.jsonl` (stage, task, model, tokens, outcome). In CI each run is recorded as a factory comment on the work item's issue instead, and the cap counts those (ADR 0015).
+- Each run appends to the clone's usage log, in the user's home folder where agents can't write ([ADR 0016](decisions/0016-guards-deny-by-default.md)) (stage, task, model, tokens, outcome). In CI each run is recorded as a factory comment on the work item's issue instead, and the cap counts those (ADR 0015).
 - Hitting a cap escalates rather than continuing.
 - Weekly digest reports cost per merged PR, fix rounds per PR, aborted runs.
 
@@ -260,7 +260,7 @@ Loading context is a cost on every turn, so sessions load only what the task nee
 4. **Tickets name their sections.** Each ticket lists the design sections and ADRs to read; nothing else is loaded by default.
 5. **Knowledge by path.** Knowledge entries declare the paths they apply to; only entries matching the files being changed are loaded.
 6. **Lean CLAUDE.md.** Max 50 lines, enforced in CI. Rules only; procedures live in skills, facts in `knowledge/`.
-7. **Measured.** Context loaded per session is logged in `usage.jsonl`; docs loaded but unused are fingerprinted as waste.
+7. **Measured.** Context loaded per session is logged in the usage log; docs loaded but unused are fingerprinted as waste.
 
 ## 12. Repository layout
 

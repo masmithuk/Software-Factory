@@ -1,15 +1,12 @@
 // Stop / SubagentStop: turn the finished run's transcript usage into usage-entry rows (#52, design §11)
-// and append them to .factory/usage.jsonl. Rows hold numbers and ids only, never content.
+// and append them to the usage log, outside the project (usage-log.ts, #142). Rows hold numbers and ids only, never content.
 // Cap checks and work-item state stay with the orchestrator, which reads the same log.
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readTranscriptUsage } from "./transcript.js";
+import { factoryHome, usageLogFile } from "./usage-log.js";
 import { activeWorkItem, findRepoRoot, type WorkItemId } from "./work-item.js";
-
-/** Mirrors USAGE_LOG in orchestrator/src/usage.ts (a test there validates our rows against the contract). */
-export const USAGE_LOG = ".factory/usage.jsonl";
 
 /** The subset of Claude Code's Stop / SubagentStop hook input we use. */
 export interface StopInput {
@@ -45,8 +42,8 @@ export interface IdStore {
   save: (key: string, ids: Set<string>) => void;
 }
 
-/** Message ids already recorded per transcript. Hook bookkeeping, so it lives in the OS temp dir, not the repo. */
-export function fileIdStore(dir = join(tmpdir(), "software-factory-usage")): IdStore {
+/** Message ids already recorded per transcript. They decide which runs are logged, so they live beside the log. */
+export function fileIdStore(dir = join(factoryHome(), "recorded")): IdStore {
   const file = (key: string) => join(dir, `${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`);
   return {
     load: (key) => {
@@ -105,7 +102,8 @@ function stageFor(input: StopInput, env: Deps["env"]): Stage {
 /** Works out the rows for one finished run. Pure apart from `deps`; writes nothing. */
 export function planRows(input: StopInput, deps: Deps): Plan {
   const flags: string[] = [];
-  const root = findRepoRoot(input.cwd ?? process.cwd());
+  // The same repo the cost-cap hook checks, even if the session has moved into another one.
+  const root = findRepoRoot(deps.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd());
   if (!root) return { rows: [], flags: ["No git repository found from the hook's working folder; usage not recorded."] };
   const workItem = activeWorkItem(root);
   if (!workItem) {
@@ -156,7 +154,7 @@ export function writePlan(plan: Plan, store: IdStore): void {
     if (plan.commit) store.save(plan.commit.key, plan.commit.ids);
     return;
   }
-  const file = join(plan.root, USAGE_LOG);
+  const file = usageLogFile(plan.root);
   mkdirSync(dirname(file), { recursive: true });
   appendFileSync(file, plan.rows.map((r) => `${JSON.stringify(r)}\n`).join(""), "utf8");
   if (plan.commit) store.save(plan.commit.key, plan.commit.ids);

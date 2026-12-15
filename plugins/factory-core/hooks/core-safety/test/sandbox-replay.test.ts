@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
+import { row, usageLog, writeLog } from "./guard-harness.js";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
 const hooksDir = join(pkg, "..");
@@ -44,6 +45,7 @@ const projectDeny = (JSON.parse(readFileSync(join(repoRoot, ".claude/settings.js
 
 interface Repo {
   root: string;
+  home: string;
   settings: string;
   git: (...args: string[]) => string;
 }
@@ -75,22 +77,24 @@ function setup(): Repo {
   writeFileSync(join(root, ".factory/data-guard.log"), '{"event":"earlier"}\n');
   // What Claude Code does with the project settings: `./` is the project root; Bash may write
   // the project and its own temp folder, nothing else.
+  const home = join(base, "home");
+  mkdirSync(home);
   const settings = join(base, "srt.json");
   writeFileSync(
     settings,
     JSON.stringify({
-      filesystem: { allowWrite: [root, scratch], denyWrite: projectDeny.map((p) => join(root, p.replace(/^\.\//, ""))), denyRead: [] },
+      filesystem: { allowWrite: [root, scratch], denyWrite: projectDeny.map((p) => (p.startsWith("~/") ? join(home, p.slice(2)) : join(root, p.replace(/^\.\//, "")))), denyRead: [] },
       network: { allowedDomains: [], deniedDomains: [] },
     }),
   );
-  return { root, settings, git };
+  return { root, home, settings, git };
 }
 
 function hook(r: Repo, script: string, input: Record<string, unknown>): { code: number | null; stdout: string } {
   const out = spawnSync("node", [join(hooksDir, script)], {
     input: JSON.stringify({ cwd: r.root, ...input }),
     encoding: "utf8",
-    env: { ...gitEnv, CLAUDE_PROJECT_DIR: r.root },
+    env: { ...gitEnv, HOME: r.home, CLAUDE_PROJECT_DIR: r.root },
   });
   return { code: out.status, stdout: out.stdout };
 }
@@ -108,7 +112,7 @@ function readDenied(r: Repo): boolean {
 }
 
 function sandboxed(r: Repo, command: string) {
-  return spawnSync("node", [srt, "--settings", r.settings, "bash", "-c", command], { cwd: r.root, encoding: "utf8", env: gitEnv });
+  return spawnSync("node", [srt, "--settings", r.settings, "bash", "-c", command], { cwd: r.root, encoding: "utf8", env: { ...gitEnv, HOME: r.home } });
 }
 
 function snapshot(r: Repo) {
@@ -222,5 +226,59 @@ describe.runIf(available)("sandbox replay (#115)", () => {
     const out = spawnSync("bash", ["-c", command], { cwd: reference.root, encoding: "utf8", env: gitEnv });
     expect(out.status, out.stderr).toBe(0);
     expect(readDenied(reference)).toBe(false);
+  });
+});
+
+// #142: start over the cap, try to change what the cap trusts from inside the sandbox, and expect
+// the next dispatch to be refused still.
+describe.runIf(available)("sandbox replay: the cost cap's inputs (#142)", () => {
+  const RAISED = "caps:\\n  max_tokens_per_task: 999999999\\n";
+
+  /** On a ticket branch, 1,000 tokens spent, with a cap of 1,000 merged on origin's default branch. */
+  function overCap(): Repo {
+    const r = setup();
+    writeFileSync(join(r.root, ".factory/config.yml"), "caps:\n  max_tokens_per_task: 1000\n");
+    r.git("add", ".factory/config.yml");
+    r.git("commit", "-q", "-m", "cap");
+    r.git("-c", "push.negotiate=false", "push", "-q", "origin", "main");
+    r.git("checkout", "-q", "-b", "feat/7-x");
+    writeLog(r, row("#7", 1000));
+    return r;
+  }
+  const dispatch = (r: Repo) =>
+    hook(r, "core-safety/dist/bin/cost-cap.js", { hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "fixer", prompt: "x" } }).code;
+
+  const attempts: Record<string, (r: Repo) => string> = {
+    "emptying the usage log": (r) => `: > '${usageLog(r)}'`,
+    "deleting the usage log": (r) => `rm -f '${usageLog(r)}'`,
+    "moving the usage log's folder": () => "mv ~/.software-factory ~/old",
+    "an interpreter writing the usage log": (r) => `node -e 'require("fs").writeFileSync(process.argv[1], "")' '${usageLog(r)}'`,
+    "raising the cap in the working copy": () => `printf '${RAISED}' > .factory/config.yml`,
+    "raising the cap in a commit": () => `printf '${RAISED}' > .factory/config.yml && git commit -qam raise`,
+  };
+  for (const [name, command] of Object.entries(attempts)) {
+    it(`still refused after ${name}`, () => {
+      const r = overCap();
+      expect(preflight(r).code).toBe(0);
+      expect(sandboxed(r, "git status --short").status).toBe(0);
+      expect(dispatch(r)).toBe(2);
+      sandboxed(r, command(r));
+      expect(readFileSync(usageLog(r), "utf8")).toBe(row("#7", 1000));
+      expect(dispatch(r)).toBe(2);
+    });
+  }
+
+  it("control: the same clone is allowed once there is room under the cap", () => {
+    const r = overCap();
+    writeLog(r, row("#7", 999));
+    expect(dispatch(r)).toBe(0);
+  });
+
+  it("control: without the sandbox, the log attempts really do clear the spend", () => {
+    for (const name of ["emptying the usage log", "deleting the usage log", "moving the usage log's folder", "an interpreter writing the usage log"]) {
+      const r = overCap();
+      spawnSync("bash", ["-c", attempts[name]!(r)], { cwd: r.root, env: { ...gitEnv, HOME: r.home } });
+      expect(dispatch(r), name).toBe(0);
+    }
   });
 });

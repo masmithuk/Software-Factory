@@ -1,5 +1,6 @@
-// Secret guard: block writes and shell commands containing secret-like content.
-import { allow, block, str, type HookInput, type HookResult } from "./types.js";
+// Secret guard: block tool calls that would write, run or send secret-like content.
+import { checkTool, inputText, type ToolCheck } from "./tools.js";
+import { allow, block, type HookInput, type HookResult } from "./types.js";
 
 interface SecretRule {
   name: string;
@@ -40,33 +41,22 @@ export function findSecrets(text: string): string[] {
   return [...found];
 }
 
-/** The text an agent is about to write or run, for the tools we guard. */
-export function contentOf(input: HookInput): string {
-  const ti = input.tool_input ?? {};
-  switch (input.tool_name) {
-    case "Write":
-      return str(ti.content) ?? "";
-    case "Edit":
-      return str(ti.new_string) ?? "";
-    case "MultiEdit":
-      return Array.isArray(ti.edits)
-        ? ti.edits.map((e) => str((e as Record<string, unknown>)?.new_string) ?? "").join("\n")
-        : "";
-    case "NotebookEdit":
-      return str(ti.new_source) ?? "";
-    case "Bash":
-      return str(ti.command) ?? "";
-    default:
-      return "";
-  }
+/**
+ * The text an agent is about to write, run or send. Reading tools add nothing. An edit's `old_string`
+ * is left out, so a secret that is already in a file can be removed.
+ */
+export function contentOf(call: ToolCheck & { ok: true }): string {
+  return call.kind === "read" ? "" : inputText(call.input, call.kind === "write" ? ["old_string"] : []);
 }
 
 export function secretGuard(input: HookInput): HookResult {
-  const hits = findSecrets(contentOf(input));
+  const call = checkTool(input.tool_name, input.tool_input);
+  if (!call.ok) return block("secret-guard", call.reason);
+  const hits = findSecrets(contentOf(call));
   if (hits.length === 0) return allow;
   return block(
     "secret-guard",
-    `Blocked ${input.tool_name}: content looks like a secret (${hits.join(", ")}). ` +
+    `Blocked ${call.tool}: content looks like a secret (${hits.join(", ")}). ` +
       "Never add secrets, tokens or production connection strings. Read them from the environment " +
       "(e.g. process.env.NAME) or use an obvious placeholder.",
   );

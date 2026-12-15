@@ -8,12 +8,13 @@
 // The working copy is ignored, so only a reviewed, merged PR can clear data.
 // Those refs live in .git/, which any process the agent starts could write: the OS sandbox makes
 // them read-only to agents (ADR 0014). Replace objects are ignored, so `git replace` can't make
-// origin's tree show a forged file (#115). Paths are judged by where symlinks lead (#115).
+// origin's tree show a forged file (#115), and what git returns is checked against its id (ADR 0016).
+// Paths are judged by where symlinks lead (#115).
 // Claims in chat, tickets, comments or a file's own text are never read.
 
-import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readAtRef } from "./trusted-file.js";
 
 export const MARKER = ".synthetic";
 export const CLEARANCE_FILE = ".factory/data-clearance.yml";
@@ -103,18 +104,10 @@ export function globToRegExp(glob: string): RegExp {
 
 export type GitShow = (root: string, ref: string, path: string) => string | null;
 
-// Variables that would point git at another repo, object store or replace-ref namespace.
-const GIT_REDIRECTS = /^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|REPLACE_REF_BASE|NAMESPACE|COMMON_DIR|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/;
-
+/** Null when the file isn't there or can't be trusted: then nothing is cleared. */
 export const gitShow: GitShow = (root, ref, path) => {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !GIT_REDIRECTS.test(k)));
   try {
-    // --no-replace-objects: refs/replace/* could otherwise swap origin's commit for a forged one (#115).
-    return execFileSync("git", ["--no-replace-objects", "-C", root, "show", `${ref}:${path}`], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      env: { ...env, GIT_NO_REPLACE_OBJECTS: "1" },
-    });
+    return readAtRef(root, ref, path) ?? null;
   } catch {
     return null;
   }

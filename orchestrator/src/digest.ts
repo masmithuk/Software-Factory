@@ -17,7 +17,8 @@ import { FINGERPRINTS_PATH } from "./fingerprints.js";
 import { PREVENTION_PATH, analyseRecurrence, groupKey, readFingerprintStore, readPreventionStore, type RecurrenceAction } from "./recurrence.js";
 import type { HistoryEntry, WorkItem } from "./state.js";
 import { STATE_DIR, loadWorkItem } from "./store.js";
-import { USAGE_LOG, cappedTokens, readUsage } from "./usage.js";
+import { cappedTokens, readUsage } from "./usage.js";
+import { usageLogFile, usageRoot } from "./usage-log.js";
 
 /** Where the orchestrator keeps the provenance data it rendered into each PR body: <n>.json. */
 export const PROVENANCE_DIR = ".factory/provenance";
@@ -97,7 +98,7 @@ export interface DigestPaths {
 export function repoDigestPaths(root: string): DigestPaths {
   return {
     stateDir: join(root, STATE_DIR),
-    usageLog: join(root, USAGE_LOG),
+    usageLog: usageLogFile(usageRoot(root)),
     fingerprints: join(root, FINGERPRINTS_PATH),
     prevention: join(root, PREVENTION_PATH),
     provenanceDir: join(root, PROVENANCE_DIR),

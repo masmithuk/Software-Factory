@@ -1,11 +1,13 @@
 // Protected paths: block edits to sensitive paths unless the work item's tier allows it.
 // Interim tier/config sources are described in ADR 0011.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readIfExists } from "./read-file.js";
 import { realPath } from "./real-path.js";
 import { expandBraces, overlapsRule } from "./shell-glob.js";
-import { allow, block, FILE_TOOLS, str } from "./types.js";
+import { checkTool, writePathField } from "./tools.js";
+import { allow, block, str } from "./types.js";
+import { FACTORY_HOME, factoryHome } from "./usage-log.js";
 const RANK = { low: 0, medium: 1, high: 2, never: 3 };
 /** Every matching rule applies, so a path gets the strictest tier of any rule that covers it. */
 export const DEFAULT_PROTECTED_PATHS = [
@@ -14,6 +16,9 @@ export const DEFAULT_PROTECTED_PATHS = [
     { glob: ".factory/state/**", minTier: "never" },
     { glob: "**/.synthetic", minTier: "never" },
     { glob: ".git/**", minTier: "never" },
+    // The sandbox's own settings: shell commands are denied them by the sandbox, file tools here (#142).
+    { glob: ".claude/settings.json", minTier: "never" },
+    { glob: ".claude/settings.local.json", minTier: "never" },
     { glob: ".factory/**", minTier: "high" },
     { glob: ".github/**", minTier: "high" },
     { glob: "**/CODEOWNERS", minTier: "high" },
@@ -42,8 +47,8 @@ const unquote = (s) => s.trim().replace(/^["']|["']$/g, "");
 const isBlank = (line) => /^\s*(#.*)?$/.test(line);
 /**
  * Reads `risk.paths.high` from .factory/config.yml (schema from #2) without a YAML dependency (ADR 0012).
- * Supports block style and inline `[a, b]` lists. Returns undefined when the setting is absent or the
- * file can't be understood, so the caller falls back to the schema defaults (ADR 0011).
+ * Supports block style, quoted keys and inline `[a, b]` lists. Returns undefined when the setting is
+ * absent, so the caller uses the schema defaults (ADR 0011). Throws when the list can't be understood.
  */
 export function parseRiskHighPaths(yaml) {
     if (!yaml)
@@ -65,7 +70,7 @@ export function parseRiskHighPaths(yaml) {
                 break; // left the parent section
             if (childIndent < 0)
                 childIndent = ind;
-            if (ind === childIndent && new RegExp(`^\\s*${key}:(\\s|$)`).test(line)) {
+            if (ind === childIndent && new RegExp(`^\\s*(["']?)${key}\\1\\s*:(\\s|$)`).test(line)) {
                 keyLine = i;
                 break;
             }
@@ -75,10 +80,10 @@ export function parseRiskHighPaths(yaml) {
         parentIndent = indentOf(lines[keyLine]);
         from = keyLine + 1;
     }
-    const inline = stripComment(lines[keyLine].replace(/^\s*high:/, ""));
+    const inline = stripComment(lines[keyLine].replace(/^\s*["']?high["']?\s*:/, ""));
     if (inline.startsWith("[")) {
         if (!inline.endsWith("]"))
-            return undefined;
+            throw new Error(`risk.paths.high in ${CONFIG_FILE} can't be read; write it as a block list`);
         return inline.slice(1, -1).split(",").map(unquote).filter(Boolean);
     }
     if (inline)
@@ -143,19 +148,17 @@ export function defaultProjectRoot(cwd) {
     }
 }
 const fsDeps = {
-    readFile: (path) => {
-        try {
-            return readFileSync(path, "utf8");
-        }
-        catch {
-            return undefined;
-        }
-    },
+    readFile: readIfExists,
     projectRoot: defaultProjectRoot,
 };
 export function protectedPaths(input, deps = fsDeps) {
     const cwd = input.cwd ?? process.cwd();
-    const tool = input.tool_name ?? "";
+    const call = checkTool(input.tool_name, input.tool_input);
+    if (!call.ok)
+        return block("protected-paths", call.reason);
+    const { tool } = call;
+    if (call.kind !== "write" && call.kind !== "shell")
+        return allow;
     const root = (deps.projectRoot ?? defaultProjectRoot)(cwd);
     if (!root) {
         return block("protected-paths", `Blocked ${tool}: could not find the project root (no CLAUDE_PROJECT_DIR and ${cwd} is not in a git repo), so protected paths can't be checked.`);
@@ -165,31 +168,38 @@ export function protectedPaths(input, deps = fsDeps) {
     // A path counts where it is written and where its symlinks lead (#115): file tools run outside
     // the Bash sandbox, so a link made earlier could otherwise point them at a never-path.
     const realRoot = realPath(root);
+    const factoryFiles = realPath(factoryHome());
+    let reachesFactoryFiles = false;
     const targets = [];
     const addTarget = (p) => {
         const rel = toRepoPath(p, cwd, root);
         if (rel)
             targets.push(rel);
-        const real = toRepoPath(realPath(isAbsolute(p) ? p : join(cwd, p)), realRoot, realRoot);
+        const leadsTo = realPath(isAbsolute(p) ? p : join(cwd, p));
+        if (leadsTo === factoryFiles || leadsTo.startsWith(`${factoryFiles}${sep}`))
+            reachesFactoryFiles = true;
+        const real = toRepoPath(leadsTo, realRoot, realRoot);
         if (real && real !== rel)
             targets.push(real);
     };
-    const field = FILE_TOOLS[tool];
-    if (field) {
-        const p = str(input.tool_input?.[field]);
-        if (p)
-            addTarget(p);
+    if (call.kind === "write") {
+        addTarget(str(call.input[writePathField(tool)])); // checkTool has made sure it is there
     }
-    else if (tool === "Bash") {
+    else {
         // Harmless redirections (to /dev/null, fd duplication) are not writes.
-        const cmd = (str(input.tool_input?.command) ?? "").replace(/\d*>>?&?\s*(\/dev\/null|&?\d)\b/g, " ");
+        const cmd = (str(call.input.command) ?? "").replace(/\d*>>?&?\s*(\/dev\/null|&?\d)\b/g, " ");
         if (SHELL_WRITE.test(cmd)) {
+            if (cmd.includes(FACTORY_HOME))
+                reachesFactoryFiles = true;
             for (const token of cmd.split(/[\s;&|<>()"'`]+/).flatMap(expandBraces)) {
                 const rel = token ? toRepoPath(token, cwd, root) : undefined;
                 if (rel && ruleFor(rel, rules))
                     targets.push(rel);
             }
         }
+    }
+    if (reachesFactoryFiles) {
+        return block("protected-paths", `Blocked ${tool}: ~/${FACTORY_HOME} holds the usage log the cost cap counts, and agents may never change it. Do not work around this.`);
     }
     for (const path of targets) {
         const rule = ruleFor(path, rules);

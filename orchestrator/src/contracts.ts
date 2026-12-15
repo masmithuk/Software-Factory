@@ -332,7 +332,7 @@ export function validatePreventionRecord(data: unknown): ValidationResult<Preven
   return { ok: false, errors: (preventionValidator.errors ?? []).map(formatError) };
 }
 
-/** Validate each line of a JSONL file (e.g. .factory/usage.jsonl). */
+/** Validate each line of a JSONL file (e.g. the usage log). */
 export function validateJsonl<N extends ContractName>(
   name: N,
   text: string,

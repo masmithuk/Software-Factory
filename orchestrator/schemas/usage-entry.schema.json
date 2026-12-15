@@ -2,7 +2,7 @@
   "$id": "https://software-factory.local/schemas/usage-entry.schema.json",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Usage entry",
-  "description": "One line of .factory/usage.jsonl (design §11).",
+  "description": "One line of the usage log (design §11).",
   "type": "object",
   "additionalProperties": false,
   "required": ["timestamp", "work_item", "stage", "task", "model", "tokens", "outcome"],

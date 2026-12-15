@@ -1,13 +1,14 @@
 // #116: the cost cap must be checked before every subagent dispatch, where the
 // usage-recorder hook writes the rows, not only in the CI reviewer step.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MAX_TOKENS_PER_TASK, DISPATCH_TOOLS, costCap, parseMaxTokensPerTask } from "../src/cost-cap.js";
 import type { HookInput } from "../src/types.js";
-import { activeWorkItem } from "../src/work-item.js";
+import { usageLogFile } from "../src/usage-log.js";
+import { activeWorkItem, realFs } from "../src/work-item.js";
 
 const ROOT = "/repo";
 const ITEM = "#116";
@@ -34,16 +35,23 @@ interface Repo {
 
 function run(input: Partial<HookInput>, repo: Repo) {
   const files: Record<string, string> = {};
-  if (repo.config !== undefined) files[`${ROOT}/.factory/config.yml`] = repo.config;
   if (repo.workItem !== undefined) files[`${ROOT}/.factory/state/work-item.json`] = JSON.stringify(repo.workItem);
   if (repo.branch !== undefined) files[`${ROOT}/.git/HEAD`] = `ref: refs/heads/${repo.branch}\n`;
-  if (repo.log !== undefined) files[`${ROOT}/.factory/usage.jsonl`] = repo.log;
+  if (repo.log !== undefined) files["/home/log"] = repo.log;
   return costCap(
     { cwd: ROOT, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { subagent_type: "fixer", prompt: "…" }, ...input },
-    { readFile: (p) => files[p], projectRoot: () => ROOT, isDir: (p) => p === `${ROOT}/.git` },
+    {
+      readFile: (p) => files[p],
+      isDir: (p) => p === `${ROOT}/.git`,
+      projectDir: () => ROOT,
+      usageLogFile: () => "/home/log",
+      trustedConfig: () => repo.config,
+    },
   );
 }
 
+/** Stands for a log that is there but can't be read (#143). */
+const UNREADABLE = "(unreadable)";
 const jsonl = (rows: unknown[]) => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
 const CAP_200K = "caps:\n  max_tokens_per_task: 200000\n";
 
@@ -125,11 +133,6 @@ describe("cost-cap fails closed", () => {
     }
   });
 
-  it("blocks when the project root can't be found", () => {
-    const r = costCap({ cwd: "/nowhere", tool_name: "Task", tool_input: {} }, { readFile: () => undefined, projectRoot: () => undefined, isDir: () => false });
-    expect(r.decision).toBe("block");
-  });
-
   it("allows when no work item is active: there is no cap to count against", () => {
     expect(run({}, { config: CAP_200K, branch: "docs/topic", log: jsonl([hookRow(ITEM, 999_999)]) }).decision).toBe("allow");
   });
@@ -146,7 +149,9 @@ describe("parseMaxTokensPerTask", () => {
     expect(parseMaxTokensPerTask("caps:\n  max_tokens_per_task: \"90000\"\n")).toBe(90_000);
     expect(parseMaxTokensPerTask("caps: { max_tokens_per_task: 120000 }\n")).toBe(120_000);
     expect(parseMaxTokensPerTask("edition: lite\n")).toBeUndefined();
-    expect(parseMaxTokensPerTask("other:\n  max_tokens_per_task: 5\n")).toBeUndefined();
+    expect(parseMaxTokensPerTask("a: 1 # caps.max_tokens_per_task\n")).toBeUndefined();
+    // Not under caps: the loader refuses this file too, so don't guess.
+    expect(() => parseMaxTokensPerTask("other:\n  max_tokens_per_task: 5\n")).toThrow(/can't read/);
   });
 });
 
@@ -154,7 +159,20 @@ describe("parseMaxTokensPerTask", () => {
 describe("agrees with the orchestrator (#71) and the usage recorder (#52)", () => {
   const repo = join(dirname(fileURLToPath(import.meta.url)), "../../../../..");
   const dirs: string[] = [];
-  afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true }));
+  });
+
+  it.each([
+    ["tools.ts", "plugins/factory-core/hooks/data-guard"],
+    ["usage-log.ts", "plugins/factory-core/hooks/usage-recorder"],
+    ["usage-log.ts", "orchestrator"],
+    ["trusted-file.ts", "plugins/factory-core/hooks/data-guard"],
+    ["trusted-file.ts", "orchestrator"],
+  ])("%s is the same file in %s", (file, other) => {
+    expect(readFileSync(join(repo, other, "src", file), "utf8")).toBe(readFileSync(join(repo, "plugins/factory-core/hooks/core-safety/src", file), "utf8"));
+  });
 
   it("default cap matches DEFAULT_CONFIG", async () => {
     const { DEFAULT_CONFIG } = await import(join(repo, "orchestrator/src/config.ts"));
@@ -163,7 +181,6 @@ describe("agrees with the orchestrator (#71) and the usage recorder (#52)", () =
 
   it("reads the template config's cap the same way the loader does", async () => {
     const { parseConfig } = await import(join(repo, "orchestrator/src/config.ts"));
-    const { readFileSync } = await import("node:fs");
     const text = readFileSync(join(repo, "templates/.factory/config.yml"), "utf8");
     expect(parseMaxTokensPerTask(text) ?? DEFAULT_MAX_TOKENS_PER_TASK).toBe(parseConfig(text, "t.yml").caps.max_tokens_per_task);
   });
@@ -177,13 +194,24 @@ describe("agrees with the orchestrator (#71) and the usage recorder (#52)", () =
       jsonl([hookRow(ITEM, 200_000)]),
       jsonl([hookRow("#7", 500_000), hookRow(ITEM, 100_000, 0, { cache_read: 900_000 })]),
       jsonl([hookRow(ITEM, 1)]) + "{not json\n",
+      UNREADABLE,
     ];
     for (const log of logs) {
       const dir = mkdtempSync(join(tmpdir(), "cost-cap-parity-"));
       dirs.push(dir);
-      mkdirSync(join(dir, ".factory"), { recursive: true });
-      writeFileSync(join(dir, ".factory/usage.jsonl"), log);
-      const lib = await assertUnderCap(dir, ITEM, parseConfig(CAP_200K, "c.yml"));
+      vi.stubEnv("HOME", join(dir, "home"));
+      mkdirSync(join(dir, "home"));
+      mkdirSync(join(dir, "repo"));
+      const file = usageLogFile(join(dir, "repo"));
+      mkdirSync(dirname(file), { recursive: true });
+      if (log === UNREADABLE) mkdirSync(file);
+      else writeFileSync(file, log);
+      const lib = await assertUnderCap(join(dir, "repo"), ITEM, parseConfig(CAP_200K, "c.yml"));
+      if (log === UNREADABLE) {
+        expect(lib.ok).toBe(false);
+        expect(() => realFs.readFile(file)).toThrow(); // end to end in deny-by-default.test.ts
+        continue;
+      }
       const hook = run({}, { config: CAP_200K, workItem: { id: ITEM }, log });
       expect(hook.decision === "allow", log).toBe(lib.ok);
     }
@@ -195,8 +223,7 @@ describe("agrees with the orchestrator (#71) and the usage recorder (#52)", () =
       { file: JSON.stringify({ id: "#5" }), head: "ref: refs/heads/feat/9-x\n" },
       { head: "ref: refs/heads/feat/9-x\n" },
       { head: "ref: refs/heads/docs/topic\n" },
-      { file: "{bad", head: "ref: refs/heads/fix/12\n" },
-      { file: JSON.stringify({ id: "5" }) },
+      { file: JSON.stringify({ tier: "low" }), head: "ref: refs/heads/fix/12\n" },
     ];
     for (const c of cases) {
       const dir = mkdtempSync(join(tmpdir(), "cost-cap-item-"));

@@ -20,16 +20,16 @@ On a Pro or Max plan this comes out of your plan's allowance, not a separate bil
 
 | Where | What's counted | What happens at the cap |
 |---|---|---|
-| Your machine | Sessions on a branch with the ticket number, from `.factory/usage.jsonl` | Claude can't start any more subagents. **Your main session isn't stopped**, so keep an eye on it |
+| Your machine | Sessions on a branch with the ticket number, from a log in your home folder | Claude can't start or resume subagents, or run skills. **Your main session isn't stopped**, so keep an eye on it |
 | CI | Reviews, from comments the factory leaves on the ticket. Don't edit or delete them | The review doesn't run, and the PR comment says why |
 
 **To spend less:** keep tickets small, use a fresh session for each one, get the checks green before asking for a review, and batch your fixes into one push before asking again. A PR whose review prompt is over 300,000 bytes isn't reviewed at all: split it.
 
-**If you hit the cap,** the ticket is usually too big. Split it. Raising the cap is a config change, in a PR.
+**If you hit the cap,** the ticket is usually too big. Split it. Raising the cap is a config change, in a PR. On your machine it counts once it's merged and you've run `git fetch origin`: your working copy is ignored.
 
 ## Reading `usage.jsonl`
 
-`.factory/usage.jsonl` is on your machine only. The plugin adds a line after each run:
+The log is on your machine only, one for each clone, at `~/.software-factory/projects/<folder>-<id>/usage.jsonl`. It's outside your repo so that agents can't change it. The plugin adds a line after each run:
 
 ```json
 {"timestamp":"2026-12-14T09:00:00Z","work_item":"#42","stage":"build","task":"session","model":"sonnet","tokens":{"input":1000,"output":500,"cache_read":9000,"cache_write":200},"outcome":"ok"}
@@ -46,8 +46,7 @@ cd "$FACTORY" && npm run -s usage -w orchestrator -- check --task '#42' "$APP"
 Total for every ticket:
 
 ```sh
-cd "$APP"
-jq -s 'group_by(.work_item)[] | {work_item: .[0].work_item, runs: length, counted: (map(.tokens | .input + .output + (.cache_write // 0)) | add)}' .factory/usage.jsonl
+jq -s 'group_by(.work_item)[] | {work_item: .[0].work_item, runs: length, counted: (map(.tokens | .input + .output + (.cache_write // 0)) | add)}' ~/.software-factory/projects/"$(basename "$APP")"-*/usage.jsonl
 ```
 
 ## When the live-data guard trips
@@ -108,9 +107,12 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 | `changing main directly is not allowed` | You're on `main` | `git switch -c feat/<n>-short-name` |
 | `git fetch` or `git pull` fails for Claude | Agents can't move `origin`'s branches | Run it yourself, in another terminal |
 | `update_ref failed` after a push | The sandbox stopped git noting the push locally | Nothing: the push worked. `git fetch` yourself to tidy up |
-| `.git is a file (a worktree or submodule)` | The sandbox can't protect a worktree | Use a normal clone |
+| `.git is not a folder (a worktree, submodule or link)`, on every tool | The sandbox can't protect a worktree | Start a new session in a normal clone |
+| `it is not on the factory's list of checked tools` | Guards refuse any tool they can't check. That includes every MCP tool | Do that step yourself, or [ask for the tool to be added](../decisions/0016-guards-deny-by-default.md) |
+| `origin's default branch is not in this clone` | The cap is read from the merged config | `git fetch origin` |
+| `written in a way the hook can't read` | `max_tokens_per_task` must be on its own line under `caps:`, once | Fix it in a PR |
 | `Files changed since the last passing test run` | Claude tried to finish without testing | Let it run the tests. It looks for commands such as `npm test` or `npm run check` |
-| `Blocked Task` or `Blocked Agent`, with `cost-cap` | The ticket hit its cap | See [Costs and caps](#costs-and-caps) |
+| `Blocked Agent` (or `SendMessage`, `Skill`), with `cost-cap` | The ticket hit its cap, or the log or cap couldn't be read. The message says which | See [Costs and caps](#costs-and-caps) |
 | The plugin isn't in `claude plugin list` | It's installed per clone | Repeat [step 8](getting-started.md#8-install-the-plugin) |
 | A factory command shows nothing, or zero | You left out the path to your app | Add `"$APP"` at the end |
 

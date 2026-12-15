@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +32,10 @@ const denied = (r: ReturnType<typeof handle>): boolean =>
   (r.output?.hookSpecificOutput as Record<string, unknown> | undefined)?.permissionDecision === "deny";
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "data-guard-"));
+  // Letters only: about 1 in 70 of mkdtemp's random names looks like a postcode, and some commands name this folder.
+  const letters = Array.from(randomBytes(12), (b) => String.fromCharCode(97 + (b % 26))).join("");
+  root = join(tmpdir(), `data-guard-${letters}`);
+  mkdirSync(root);
 });
 
 describe("PreToolUse blocks real-looking data", () => {
@@ -151,12 +155,12 @@ describe("PreToolUse scans files that Bash and Grep would read (#92)", () => {
     expect(grep({ pattern: "x", path: join(root, "data"), output_mode: "count" })).toEqual({});
   });
 
-  it("is wired to Grep in hooks.json", () => {
+  it("is wired to every tool in hooks.json", () => {
     const hooks = JSON.parse(readFileSync(new URL("../../hooks.json", import.meta.url), "utf8")) as {
       hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
     };
     const guard = hooks.hooks.PreToolUse.find((h) => h.hooks.some((c) => c.command.includes("data-guard")));
-    expect(guard?.matcher.split("|")).toContain("Grep");
+    expect(guard?.matcher).toBe("*");
   });
 });
 

@@ -3,7 +3,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allow, block, FILE_TOOLS, str } from "./types.js";
+import { toolsOfKind } from "./tools.js";
+import { allow, block, str } from "./types.js";
 export const MAX_STOP_BLOCKS = 3;
 /** Commands that count as running the test suite. */
 export const TEST_COMMAND = /(^|[\s;&|(])(npm\s+(run\s+)?(test|check)\b|npm\s+t\b|npx\s+vitest\b|vitest(\s+run)?\b|pnpm\s+(run\s+)?test\b|yarn\s+(run\s+)?test\b|node\s+--test\b)/;
@@ -38,12 +39,13 @@ export function fileStore(dir = join(tmpdir(), "software-factory-hooks")) {
         },
     };
 }
+const WRITE_TOOLS = toolsOfKind("write");
 /** PostToolUse: record edits and passing test runs. Never blocks. */
 export function recordActivity(input, store = fileStore()) {
     const id = input.session_id ?? "unknown";
     const tool = input.tool_name ?? "";
     const state = store.load(id);
-    if (FILE_TOOLS[tool]) {
+    if (WRITE_TOOLS.includes(tool)) {
         state.lastEdit = ++state.seq;
     }
     else if (tool === "Bash" && TEST_COMMAND.test(str(input.tool_input?.command) ?? "") && bashSucceeded(input.tool_response)) {

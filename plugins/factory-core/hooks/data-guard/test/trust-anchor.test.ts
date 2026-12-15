@@ -2,9 +2,10 @@
 // the step that gets past the guard happens outside the sandbox (a hook's own git call, a
 // Read or Write tool call) or uses a path the sandbox leaves writable.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handle, type HookInput } from "../src/guard.js";
 import { clearedGlobs } from "../src/exclusions.js";
@@ -105,5 +106,33 @@ describe("#115 recursive reads follow symlinks", () => {
   it("survives a symlink loop", () => {
     symlinkSync(join(root, "fixtures"), join(root, "fixtures/synthetic/loop"));
     expect(denied(handle(pre("Bash", { command: "grep -R x fixtures" }), { root }))).toBe(false);
+  });
+});
+
+// ADR 0016: agents commit, so git's object store can't be read-only to them. A clearance only counts
+// if what git returns matches the id that origin's default branch names.
+describe("the clearance read from origin's default branch is checked against its id", () => {
+  beforeEach(() => {
+    repoWithOrigin();
+    put(".factory/data-clearance.yml", 'cleared:\n  - path: "cleared/**"\n');
+    git("add", ".factory/data-clearance.yml");
+    git("commit", "-q", "-m", "clear");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+  });
+  const reads = (rel: string) => denied(handle(pre("Read", { file_path: put(rel, LIVE) }), { root }));
+
+  it("honours the merged clearance and marker", () => {
+    expect(reads("cleared/a.txt")).toBe(false);
+    expect(reads("fixtures/synthetic/a.txt")).toBe(false);
+    expect(reads("live.txt")).toBe(true);
+  });
+
+  it("clears nothing when the content doesn't match", () => {
+    const id = git("rev-parse", "refs/remotes/origin/main:.factory/data-clearance.yml");
+    const file = join(root, ".git/objects", id.slice(0, 2), id.slice(2));
+    const text = 'cleared:\n  - path: "**"\n';
+    chmodSync(file, 0o644);
+    writeFileSync(file, deflateSync(Buffer.from(`blob ${text.length}\0${text}`)));
+    expect(reads("live.txt")).toBe(true);
   });
 });

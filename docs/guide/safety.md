@@ -18,7 +18,7 @@ One page. If anything else in this guide seems to disagree with it, follow this 
 | Layer | Where | What it does |
 |---|---|---|
 | Sandbox | Your machine | Stops agent commands writing to the files the guards rely on |
-| Hooks | Your machine | Block real-looking data, secrets, protected files, pushes to `main`, and finishing without a test run |
+| Hooks | Your machine | Check every tool call, and refuse any tool they don't know. Block real-looking data, secrets, protected files, pushes to `main`, and finishing without a test run |
 | CI checks | GitHub | Scan for secrets, run your tests, and refuse PRs that slip data clearance in with other changes |
 | Ruleset | GitHub | No merge to `main` without a PR and a green `deterministic-checks` |
 | You | GitHub | Read it, then merge it |
@@ -30,6 +30,8 @@ Hooks are only the first line. They match text, so a determined command could ge
 - Edit `.github/`, `.factory/`, `CODEOWNERS`, or any path in `risk.paths.high`. Make those changes yourself, in a PR.
 - Write `.factory/data-clearance.yml`, the guard log, or a `.synthetic` marker.
 - Run `git fetch` or `git pull`. Do that yourself before you start a session.
+- Use MCP tools, PowerShell, workflows or scheduled prompts. The guards can't check them ([ADR 0016](../decisions/0016-guards-deny-by-default.md)).
+- Change the usage log or the cost cap. The cap only counts once it's merged.
 - Force-push, hard reset, delete remote branches or skip git hooks.
 
 ## To clear data that only looks real

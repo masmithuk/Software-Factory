@@ -1,5 +1,6 @@
-// Secret guard: block writes and shell commands containing secret-like content.
-import { allow, block, str } from "./types.js";
+// Secret guard: block tool calls that would write, run or send secret-like content.
+import { checkTool, inputText } from "./tools.js";
+import { allow, block } from "./types.js";
 // A value that is clearly a reference, not a literal secret.
 const PLACEHOLDER = /^(\$\{?[A-Za-z_]|<[^>]*>$|process\.env|os\.environ|env\(|\*+$|x+$|changeme$|example$|redacted$)/i;
 export const SECRET_RULES = [
@@ -32,31 +33,21 @@ export function findSecrets(text) {
     }
     return [...found];
 }
-/** The text an agent is about to write or run, for the tools we guard. */
-export function contentOf(input) {
-    const ti = input.tool_input ?? {};
-    switch (input.tool_name) {
-        case "Write":
-            return str(ti.content) ?? "";
-        case "Edit":
-            return str(ti.new_string) ?? "";
-        case "MultiEdit":
-            return Array.isArray(ti.edits)
-                ? ti.edits.map((e) => str(e?.new_string) ?? "").join("\n")
-                : "";
-        case "NotebookEdit":
-            return str(ti.new_source) ?? "";
-        case "Bash":
-            return str(ti.command) ?? "";
-        default:
-            return "";
-    }
+/**
+ * The text an agent is about to write, run or send. Reading tools add nothing. An edit's `old_string`
+ * is left out, so a secret that is already in a file can be removed.
+ */
+export function contentOf(call) {
+    return call.kind === "read" ? "" : inputText(call.input, call.kind === "write" ? ["old_string"] : []);
 }
 export function secretGuard(input) {
-    const hits = findSecrets(contentOf(input));
+    const call = checkTool(input.tool_name, input.tool_input);
+    if (!call.ok)
+        return block("secret-guard", call.reason);
+    const hits = findSecrets(contentOf(call));
     if (hits.length === 0)
         return allow;
-    return block("secret-guard", `Blocked ${input.tool_name}: content looks like a secret (${hits.join(", ")}). ` +
+    return block("secret-guard", `Blocked ${call.tool}: content looks like a secret (${hits.join(", ")}). ` +
         "Never add secrets, tokens or production connection strings. Read them from the environment " +
         "(e.g. process.env.NAME) or use an obvious placeholder.");
 }

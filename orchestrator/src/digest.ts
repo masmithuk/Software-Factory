@@ -17,7 +17,7 @@ import { FINGERPRINTS_PATH } from "./fingerprints.js";
 import { PREVENTION_PATH, analyseRecurrence, groupKey, readFingerprintStore, readPreventionStore, type RecurrenceAction } from "./recurrence.js";
 import { PAUSE_CAUSES, type HistoryEntry, type PauseCause, type WorkItem } from "./state.js";
 import { STATE_DIR, loadWorkItem } from "./store.js";
-import { isPauseEvent } from "./usage-store.js";
+import { isEventOnly } from "./usage-store.js";
 import { cappedTokens, readUsage } from "./usage.js";
 import { usageLogFile, usageRoot } from "./usage-log.js";
 
@@ -305,7 +305,7 @@ export function buildDigest(src: DigestSources, week: IsoWeek, config: FactoryCo
   recurrences.sort((a, b) => b.total - a.total || a.category.localeCompare(b.category));
 
   // Cost: usage entries inside the week.
-  const runs = src.usage.filter((u) => inWeek(u.timestamp, week) && !isPauseEvent(u));
+  const runs = src.usage.filter((u) => inWeek(u.timestamp, week) && !isEventOnly(u));
   const byStage: Record<string, number> = {};
   const byModel: Record<string, number> = {};
   const perItem = new Map<WorkItemId, CostLine>();

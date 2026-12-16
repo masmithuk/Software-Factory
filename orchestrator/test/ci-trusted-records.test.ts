@@ -389,7 +389,7 @@ describe.skipIf(!canEmulate)("the review job's records come only from the factor
       expect(wf.env).not.toHaveProperty("STATE_STORE");
       const lines = Object.values(wf.jobs).flatMap((j) => j.steps).map((s) => s.run ?? "").join("\n").replace(/\\\n\s*/g, " ").split("\n");
       const uses = lines.filter((l) => /review\.js" record|usage\.js" (check|record)/.test(l));
-      expect(uses).toHaveLength(3); // the cap check, the run's usage, the review
+      expect(uses).toHaveLength(5); // the cap check and the usage of the run and of its one repair (#164), the review
       for (const l of uses) expect(l).toContain('--store issue --repo "$GITHUB_REPOSITORY"');
     });
   }

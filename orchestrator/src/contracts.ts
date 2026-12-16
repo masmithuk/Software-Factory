@@ -195,6 +195,13 @@ type PauseCauseName = "rate-limit" | "usage-limit" | "budget" | "credit";
 
 // ---- usage ----
 
+/** Why a run failed or was stopped (#164). A fixed list: the records are public, and an error's text isn't trusted. */
+export const FAILURE_REASONS = [
+  "cap-hit", "usage-unreadable", "too-large", "token-missing", "token-rejected", "usage-limit", "credit", "api-busy",
+  "timed-out", "reply-unreadable", "unknown",
+] as const;
+export type FailureReason = (typeof FAILURE_REASONS)[number];
+
 export interface UsageEntry {
   timestamp: string;
   work_item: WorkItemId;
@@ -206,9 +213,13 @@ export interface UsageEntry {
   tokens: { input: number; output: number; cache_read?: number; cache_write?: number };
   context_loaded?: string[];
   cost_usd?: number;
-  outcome: "ok" | "failed" | "cap-hit" | "escalated" | "aborted" | "usage_unknown" | "paused" | "resumed";
+  outcome: "ok" | "failed" | "cap-hit" | "escalated" | "aborted" | "usage_unknown" | "paused" | "resumed" | "stopped";
   /** Which limit, for `paused` and `resumed` (#138). */
   pause_cause?: PauseCauseName;
+  /** Why it failed or was stopped (#164). */
+  reason?: FailureReason;
+  /** The API's status code, if a failed run gave one. */
+  http_status?: number;
 }
 
 // ---- fingerprint classifier (#10) ----

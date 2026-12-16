@@ -23,7 +23,9 @@ export function renderUsageComment(entry: UsageEntry): string {
   if (!r.ok) throw new Error(`invalid usage entry: ${r.errors.join("; ")}`);
   return [
     USAGE_COMMENT_MARKER,
-    isPauseEvent(entry)
+    entry.outcome === "stopped"
+      ? `**Factory usage** for ${entry.work_item}: a run was stopped before any model call (${entry.reason}). No tokens used. Part of the factory's records, so please don't edit or delete it.`
+      : isPauseEvent(entry)
       ? `**Factory usage** for ${entry.work_item}: ${entry.outcome} (${entry.pause_cause ?? "cause unknown"}). No tokens used. Part of the factory's records, so please don't edit or delete it.`
       : `**Factory usage** for ${entry.work_item}: one agent run in CI. It counts towards the item's cost cap, so please don't edit or delete it.`,
     "",
@@ -38,6 +40,11 @@ export function renderUsageComment(entry: UsageEntry): string {
 /** A pause or resume on its own: an event in the log, not an agent run (#138). */
 export function isPauseEvent(e: UsageEntry): boolean {
   return e.model === "none" && (e.outcome === "paused" || e.outcome === "resumed");
+}
+
+/** Any event that isn't an agent run: a pause, a resume, or a run stopped before it began (#164). */
+export function isEventOnly(e: UsageEntry): boolean {
+  return e.outcome === "stopped" || isPauseEvent(e);
 }
 
 export function isUsageComment(body: string | null | undefined): boolean {

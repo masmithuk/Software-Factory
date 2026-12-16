@@ -4,6 +4,7 @@
 // What a reply says is untrusted: a PR can talk the model into writing "weekly limit reached". So the text is
 // only read when the run itself reports an error (`is_error` in Claude Code's JSON reply), or left no JSON
 // reply at all and exited non-zero. Nothing from the text is kept: only a cause and a time come out.
+import type { FailureReason } from "./contracts.js";
 import type { PauseCause } from "./state.js";
 import { replyUsage } from "./usage-store.js";
 
@@ -76,6 +77,34 @@ export function classifyLimit(run: AgentRun, now: Date = new Date()): LimitHit |
     return { cause: "rate-limit", resume_at: new Date(now.getTime() + RATE_LIMIT_WAIT).toISOString(), estimated: true };
   }
   return undefined;
+}
+
+// ---- other failures (#164) ----
+
+export interface Failure {
+  reason: FailureReason;
+  http_status?: number;
+}
+
+const TOKEN = /authentication_error|invalid api key|please run \/login|oauth token (?:has )?(?:expired|been revoked)/i;
+const LIMIT_REASON: Readonly<Record<LimitHit["cause"], FailureReason>> = { "rate-limit": "api-busy", "usage-limit": "usage-limit", credit: "credit" };
+
+const httpStatus = (v: unknown): number | undefined => (Number.isInteger(v) && (v as number) >= 100 && (v as number) <= 599 ? (v as number) : undefined);
+
+/**
+ * Why a run failed, as one of a fixed list. Undefined if it reported no error: whether its reply is any good is the
+ * parser's business. As for limits, nothing of the error's text is kept, only a reason and a status code.
+ */
+export function classifyFailure(run: AgentRun, now: Date = new Date()): Failure | undefined {
+  const err = errorOf(run);
+  if (!err) return run.code === 0 ? undefined : { reason: "unknown" };
+  const status = httpStatus(err.status) ?? httpStatus(Number(/API Error:\s*(\d{3})\b/i.exec(err.text)?.[1]));
+  const limit = classifyLimit(run, now);
+  const reason: FailureReason = limit ? LIMIT_REASON[limit.cause]
+    : status === 401 || status === 403 || (status === undefined && TOKEN.test(err.text)) ? "token-rejected"
+    : status === 408 || status === 504 ? "timed-out"
+    : "unknown";
+  return { reason, ...(status === undefined ? {} : { http_status: status }) };
 }
 
 // ---- reset times ----

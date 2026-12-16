@@ -17,6 +17,8 @@
 //   usage record-reply --task '#16' --stage review --model sonnet --reply <reply.json> --store issue --repo <owner/name>
 // Records one CI agent run on the work item's issue, with the tokens from its `--output-format json` reply.
 // --limit <f>: the run stopped on the limit `pause run` wrote there, so its outcome is `paused` (#138).
+// --failure <f>: why it failed, as `pause run --failure-out` or the workflow wrote it (#164); a missing file means it
+// didn't. --name: a short id for the run, the stage by default.
 // A missing or unreadable reply is recorded as usage_unknown. Exit 0: recorded. Exit 2: bad usage or not recorded.
 //
 //   npm run usage -w orchestrator -- record --task '#16' --stage build --model sonnet \
@@ -39,6 +41,7 @@ import type { PauseLimit } from "../pause.js";
 import {
   USAGE_CHECK_HELP, USAGE_RECORD_HELP, USAGE_RECORD_REPLY_HELP, parseCheckArgs, parseRecordArgs, parseRecordReplyArgs, type UsageStoreArgs,
 } from "../usage-args.js";
+import { readFailure } from "../review-failure.js";
 import { issueCommentUsageStore, replyUsage, repoUsage, type UsageStore } from "../usage-store.js";
 import { readTrusted } from "../trusted-file.js";
 import { usageLogFile, usageRoot } from "../usage-log.js";
@@ -118,9 +121,12 @@ if (command === "check") {
   const store = issueStore(parsed);
   try {
     const limit = parsed.limit ? (JSON.parse(readFileSync(resolve(parsed.limit), "utf8")) as { limit: PauseLimit }).limit : undefined;
+    const used = replyUsage(readReply(parsed.reply));
+    const failed = parsed.failure ? readReply(parsed.failure) : undefined;
     const entry = {
-      timestamp: new Date().toISOString(), ...parsed.run, task: parsed.run.stage, ...replyUsage(readReply(parsed.reply)),
-      ...(limit ? { outcome: "paused" as const, pause_cause: limit.cause } : {}),
+      timestamp: new Date().toISOString(), ...parsed.run, ...used,
+      ...(limit ? { outcome: "paused" as const, pause_cause: limit.cause }
+        : failed !== undefined ? { outcome: used.outcome === "ok" ? ("failed" as const) : used.outcome, ...readFailure(failed) } : {}),
     };
     await store.append(entry);
     process.stdout.write(`${JSON.stringify({ entry }, null, 2)}\n`);

@@ -77,7 +77,7 @@ export function renderReviewPrompt(brief: ReviewBrief, checklist: string): strin
 }
 
 /** Pulls one JSON object out of the reply. Tolerates a code fence; nothing else. */
-function extractJson(text: string): unknown {
+export function extractJson(text: string): unknown {
   const trimmed = text.trim();
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(trimmed);
   return JSON.parse(fenced ? fenced[1]! : trimmed);
@@ -99,21 +99,45 @@ export interface ReviewScope {
  * the required files, and a fingerprint category that differs from its finding.
  */
 export function reviewScopeErrors(r: ReviewerFindings, scope: ReviewScope): string[] {
-  const errors: string[] = [];
-  if (r.work_item !== scope.work_item) errors.push(`work_item ${r.work_item} does not match ${scope.work_item}`);
+  return scopeProblems(r, scope).map((p) => p.detail);
+}
+
+interface ScopeProblem {
+  detail: string;
+  /** The same without anything the reviewer or the PR wrote, so it can go in a public comment (#164). */
+  public: string;
+}
+
+function scopeProblems(r: ReviewerFindings, scope: ReviewScope): ScopeProblem[] {
+  const errors: ScopeProblem[] = [];
+  const add = (detail: string, text: string) => errors.push({ detail, public: text });
+  if (r.work_item !== scope.work_item) add(`work_item ${r.work_item} does not match ${scope.work_item}`, `work_item does not match ${scope.work_item}`);
   const inScope = new Set(scope.files);
-  for (const f of r.files_reviewed) if (!inScope.has(f)) errors.push(`files_reviewed: ${f} is not in the diff`);
+  r.files_reviewed.forEach((f, i) => {
+    if (!inScope.has(f)) add(`files_reviewed: ${f} is not in the diff`, `/files_reviewed/${i} is not in the diff`);
+  });
   const reviewed = new Set(r.files_reviewed);
   const missed = [...new Set(scope.required)].filter((f) => !reviewed.has(f));
-  if (missed.length) errors.push(`not reviewed: ${missed.join(", ")}`);
-  for (const f of r.findings) {
-    if (!inScope.has(f.file)) errors.push(`finding ${f.id}: ${f.file} is not in the diff`);
+  if (missed.length) add(`not reviewed: ${missed.join(", ")}`, `${missed.length} changed file(s) not reviewed`);
+  r.findings.forEach((f, i) => {
+    if (!inScope.has(f.file)) add(`finding ${f.id}: ${f.file} is not in the diff`, `/findings/${i}/file is not in the diff`);
     if (f.category !== f.fingerprint_candidate.category) {
-      errors.push(`finding ${f.id}: fingerprint category ${f.fingerprint_candidate.category} differs from ${f.category}`);
+      add(`finding ${f.id}: fingerprint category ${f.fingerprint_candidate.category} differs from ${f.category}`, `/findings/${i}: the fingerprint's category differs from the finding's`);
     }
-  }
+  });
   return errors;
 }
+
+export type CheckedReply =
+  | { ok: true; value: ReviewerFindings }
+  | {
+      ok: false;
+      /** `format`: not the contract's JSON, which the reviewer can correct (#164). `scope`: the wrong or an incomplete review. */
+      kind: "format" | "scope";
+      errors: string[];
+      /** `errors` without anything the reviewer or the PR wrote. */
+      public_errors: string[];
+    };
 
 /**
  * Checks a reviewer reply against the contract and the brief.
@@ -122,14 +146,23 @@ export function reviewScopeErrors(r: ReviewerFindings, scope: ReviewScope): stri
  * A lower `risk_tier` is not rejected here: the gate takes the computed tier as a floor (ADR 0005, #70).
  */
 export function parseReviewerOutput(text: string, brief: ReviewBrief): ValidationResult<ReviewerFindings> {
+  const r = checkReviewerOutput(text, brief);
+  return r.ok ? r : { ok: false, errors: r.errors };
+}
+
+/** `parseReviewerOutput`, also saying what kind of error it is and what may be said about it in public (#164). */
+export function checkReviewerOutput(text: string, brief: ReviewBrief): CheckedReply {
   let data: unknown;
   try {
     data = extractJson(text);
   } catch (e) {
-    return { ok: false, errors: [`reply is not JSON: ${(e as Error).message}`] };
+    // JSON.parse quotes the text it stopped at.
+    return { ok: false, kind: "format", errors: [`reply is not JSON: ${(e as Error).message}`], public_errors: ["the reply is not JSON"] };
   }
   const v = validate("reviewer-findings", data);
-  if (!v.ok) return v;
-  const errors = reviewScopeErrors(v.value, { work_item: brief.work_item, files: brief.files, required: brief.files });
-  return errors.length ? { ok: false, errors } : { ok: true, value: v.value };
+  // A contract error is a place and a rule, e.g. "/findings/0/severity must be …": never a value.
+  if (!v.ok) return { ok: false, kind: "format", errors: v.errors, public_errors: v.errors };
+  const problems = scopeProblems(v.value, { work_item: brief.work_item, files: brief.files, required: brief.files });
+  if (!problems.length) return { ok: true, value: v.value };
+  return { ok: false, kind: "scope", errors: problems.map((p) => p.detail), public_errors: problems.map((p) => p.public) };
 }

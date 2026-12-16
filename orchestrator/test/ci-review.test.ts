@@ -145,6 +145,12 @@ describe("summariseReview", () => {
     expect(out.markdown).not.toContain("sk-ant-");
   });
 
+  it("neither keeps nor repairs a rejected reply that contains a GitHub token", () => {
+    const out = summariseReview(`see ghs_${"S".repeat(36)}`, brief9, "medium");
+    expect(out.ok).toBe(false);
+    expect(out).not.toHaveProperty("rejected");
+  });
+
   it("escapes pipes and newlines in table cells", () => {
     const r = JSON.parse(SAVED);
     r.findings = [{ ...r.findings[0], severity: "minor", message: "a | b\nc", suggestion: undefined }];

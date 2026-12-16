@@ -35,8 +35,18 @@ head. The PR head is only ever the thing under test.
     --store issue` sums them. One comment per run, never edited, so parallel runs can't lose each other's
     spend. A factory record that doesn't validate refuses the call. The base branch's copy of
     `.factory/usage.jsonl` isn't read: the log is never committed, so there is none.
+  - *Failures* (#164): a failed or stopped review gives a reason from a fixed list, an HTTP status and token counts, on
+    the PR and in its usage entry. Never an error's text, the reply or anything from the PR: both places are public
+    and that text isn't trusted. A review stopped before any model call is recorded as `stopped`, with 0 tokens.
   - *State*: `review.js record` always uses `--store issue`; the workflow's `STATE_STORE` setting is gone.
   - Both commands refuse the file store when `GITHUB_ACTIONS` is set, including by default or omission.
+- **Rejected replies** (#164): a reply that breaks the findings contract gets one repair. The reviewer is sent its
+  errors and its own reply, with no tools and no diff, after another cap check. A repaired reply goes through the
+  same checks and gate, and must keep every finding, with its file, message and at least its severity, and list no
+  new reviewed file. It passes only if the first reply was itself readable JSON that clearly reported nothing blocking.
+  A review of the wrong or too few files isn't repaired: only a new review can fix that. The rejected reply is kept
+  in full as the run's `rejected-reply` artifact, unless it holds what looks like a credential. In a public repo
+  anyone signed in to GitHub can download that artifact.
 - **Scanner config**: the secret scan always runs with the factory's `orchestrator/scanners/gitleaks.toml`
   (`--config`, which beats a `.gitleaks.toml` in the tree and the `GITLEAKS_CONFIG*` variables) and
   `--ignore-gitleaks-allow`. gitleaks always reads `<scanned folder>/.gitleaksignore` and no flag turns

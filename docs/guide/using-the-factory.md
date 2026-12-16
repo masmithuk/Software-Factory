@@ -125,7 +125,7 @@ gh pr edit 57 --add-label "factory:review"
 
 One label is one review. Every review uses tokens, automatic or not. The reviewer posts a comment with the risk tier and a table of findings. Fix anything **blocking**, and push. If the PR isn't high tier, add the label again. The reviewer only reads code; it never changes yours.
 
-`agent-review` goes red if there are blocking findings, or if the review didn't finish. Treat an unfinished review as no review.
+`agent-review` goes red if there are blocking findings, or if the review didn't finish. The PR comment says why. Treat an unfinished review as no review.
 
 ### What the risk tier means for you
 

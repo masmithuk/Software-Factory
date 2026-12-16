@@ -22,6 +22,7 @@
     "digest": "npm run build && node dist/src/bin/digest.js",
     "explain": "npm run build && node dist/src/bin/explain.js",
     "review": "npm run build && node dist/src/bin/review.js",
+    "review-failure": "npm run build && node dist/src/bin/review-failure.js",
     "resolve": "npm run build && node dist/src/bin/resolve.js",
     "pause": "npm run build && node dist/src/bin/pause.js",
     "marketplace-pin": "npm run build && node dist/src/bin/marketplace-pin.js",

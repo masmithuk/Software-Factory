@@ -1,8 +1,8 @@
 // Pause and carry on when tokens run out (#138).
-//   pause run --limit-out <f> [--attempts <n>] -- <command…>
+//   pause run --limit-out <f> [--failure-out <f>] [--attempts <n>] -- <command…>
 //     Runs an agent command with stdin passed through and its reply on stdout, retrying a busy API (429, 529) a few
 //     times with backoff. If it still stopped on a limit, writes { limit } to <f> and exits 75. Otherwise exits as
-//     the command did.
+//     the command did. If it failed for any reason, --failure-out gets { reason, http_status }, never its text (#164).
 //   pause check --task '#n' [--markdown <f>] <github>
 //     Is the item paused already? Exit 75 if so: don't call a model.
 //   pause apply --task '#n' --limit <f> [--run <id>] [--pr <n>] [--markdown <f>] [--config <f>] <github>
@@ -24,13 +24,13 @@ import type { WorkItemId } from "../contracts.js";
 import { githubIssuesApi } from "../github-issues.js";
 import { githubPermissionLookup, type IssuesEvent } from "../issue-resolution.js";
 import { DEFAULT_TRUSTED_AUTHORS, issueCommentStateStore } from "../issue-state.js";
-import { BACKOFF, runWithBackoff, type AgentRun } from "../limits.js";
+import { BACKOFF, classifyFailure, runWithBackoff, type AgentRun } from "../limits.js";
 import { applyResumeLabel, listPaused, pauseItem, resumeDue, updateStatus, type PauseDeps, type PauseLimit } from "../pause.js";
 import { PAUSE_CAUSES } from "../state.js";
 import { issueCommentUsageStore } from "../usage-store.js";
 
 const HELP = [
-  "usage: pause run --limit-out <f> [--attempts <n>] -- <command…>",
+  "usage: pause run --limit-out <f> [--failure-out <f>] [--attempts <n>] -- <command…>",
   "       pause check --task '#n' [--markdown <f>] --repo <owner/name> [--factory-logins a,b]",
   "       pause apply --task '#n' --limit <f> [--run <id>] [--pr <n>] [--markdown <f>] [--config <f>] --repo <owner/name> [--factory-logins a,b]",
   "       pause resume --event <event.json> --repo <owner/name> [--factory-logins a,b] [repoRoot]",
@@ -73,6 +73,8 @@ async function run(values: Values, command: string[]): Promise<number> {
   const last = r.runs.at(-1)!;
   process.stdout.write(last.stdout);
   if (r.runs.length > 1) process.stderr.write(`The API was busy: ${r.runs.length} attempts made.\n`);
+  const failure = classifyFailure(last);
+  if (failure && values["failure-out"]) writeFileSync(resolve(values["failure-out"]), `${JSON.stringify(failure)}\n`);
   if (!r.limit) return last.code;
   writeFileSync(resolve(values["limit-out"]), `${JSON.stringify({ limit: r.limit })}\n`);
   process.stderr.write(`Stopped on a limit: ${r.limit.cause}.\n`);
@@ -171,7 +173,7 @@ try {
     args: split < 0 ? argv : argv.slice(0, split),
     allowPositionals: true,
     options: {
-      "limit-out": { type: "string" }, attempts: { type: "string" }, task: { type: "string" }, limit: { type: "string" },
+      "limit-out": { type: "string" }, "failure-out": { type: "string" }, attempts: { type: "string" }, task: { type: "string" }, limit: { type: "string" },
       run: { type: "string" }, pr: { type: "string" }, markdown: { type: "string" }, config: { type: "string" },
       repo: { type: "string" }, "factory-logins": { type: "string" }, event: { type: "string" },
     },

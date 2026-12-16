@@ -4,7 +4,8 @@
 // the workflow calls the model, and the gate in state.ts still owns what happens next.
 import type { FactoryConfig } from "./config.js";
 import type { ReviewerFindings, RiskResult, RiskTier, Severity, WorkItemId } from "./contracts.js";
-import { buildReviewBrief, CHECKLISTS, parseReviewerOutput, renderReviewPrompt, type ReviewBrief } from "./review.js";
+import { buildReviewBrief, checkReviewerOutput, CHECKLISTS, renderReviewPrompt, type ReviewBrief } from "./review.js";
+import { checkRepair, countFindings } from "./review-repair.js";
 import { computeRisk, SCAN_SUPPRESSION, type ChangedFile, type ScanSuppression } from "./risk.js";
 import { transition, type BlockReason, type WorkState } from "./state.js";
 import type { StateStore } from "./store.js";
@@ -12,8 +13,8 @@ import type { StateStore } from "./store.js";
 /** The label that asks for one agent review of a PR in Lite CI. */
 export const REVIEW_LABEL = "factory:review";
 
-/** Max reply characters echoed back in an error (keeps logs small and avoids dumping model output). */
-const MAX_ECHO = 200;
+/** Max validation errors shown on the PR. */
+const MAX_ERRORS = 10;
 
 /** Parses `git diff --numstat` output. Binary files (`-\t-`) count as 0 lines. Renames use the new path. */
 export function parseNumstat(text: string): ChangedFile[] {
@@ -137,13 +138,31 @@ export function replyText(raw: string): string {
   return raw;
 }
 
-// Anthropic API keys and OAuth tokens. The reviewer can read files; its reply is posted on the PR,
-// so a reply that contains a credential is never posted (fails closed instead).
-const CREDENTIAL = /sk-ant-[A-Za-z0-9_-]{8,}/;
+// Anthropic API keys and OAuth tokens, and GitHub tokens. The reviewer can read files; its reply is posted on the PR,
+// or kept as a file of the run if it is rejected (#164), so a reply that contains a credential is neither (fails closed).
+const CREDENTIAL = /sk-ant-[A-Za-z0-9_-]{8,}|gh[opsur]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}/;
 
 export type ReviewOutcome =
   | { ok: true; findings: ReviewerFindings; tier: RiskTier; blocking: number; needsHuman: boolean; markdown: string }
-  | { ok: false; errors: string[]; markdown: string };
+  | {
+      ok: false;
+      /** Safe to publish: never quotes the reply, an error or the PR (#164). */
+      errors: string[];
+      markdown: string;
+      /** The reply, when a finished review was rejected. Unset for a failed run, or a reply holding a credential. */
+      rejected?: {
+        reply: string;
+        /** What to tell the reviewer, if a repair may be tried: only the format was wrong, and this wasn't the repair. */
+        repair?: string[];
+      };
+    };
+
+export interface SummariseOptions {
+  /** Raw first reply, when `raw` is its one repair (#164). */
+  repairOf?: string;
+  /** Where the workflow keeps rejected replies, for the PR comment. */
+  savedAt?: string;
+}
 
 const SEVERITY_ORDER: readonly Severity[] = ["blocking", "major", "minor", "info"];
 const RANK: Record<RiskTier, number> = { low: 0, medium: 1, high: 2 };
@@ -153,18 +172,24 @@ const RANK: Record<RiskTier, number> = { low: 0, medium: 1, high: 2 };
  * The tier shown is the higher of the computed tier and any the reviewer reports or suggests (ADR 0005).
  * Lite, high tier: the review is done but a human owner must check it (design §3, §5 step 6).
  */
-export function summariseReview(raw: string, brief: ReviewBrief, computedTier: RiskTier): ReviewOutcome {
-  const fail = (errors: string[]): ReviewOutcome => ({
+export function summariseReview(raw: string, brief: ReviewBrief, computedTier: RiskTier, o: SummariseOptions = {}): ReviewOutcome {
+  const saved = o.savedAt ? [`The reviewer's full rejected reply is kept in ${o.savedAt}.`, ""] : [];
+  const fail = (errors: string[], rejected?: { reply: string; repair?: string[] }, count?: number): ReviewOutcome => ({
     ok: false,
     errors,
+    ...(rejected ? { rejected } : {}),
     markdown: [
       "## Factory review: could not be read",
       "",
       `Work item ${brief.work_item}. The reviewer's reply was rejected, so this PR has **no agent review**. ` +
         "Treat it as unreviewed; re-add the `factory:review` label to try again.",
       "",
-      ...errors.map((e) => `- ${e}`),
+      ...errors.slice(0, MAX_ERRORS).map((e) => `- ${e}`),
+      ...(errors.length > MAX_ERRORS ? [`- and ${errors.length - MAX_ERRORS} more`] : []),
       "",
+      ...(rejected
+        ? [count === undefined ? "How many findings the reply contained can't be read." : `The reply contained ${count} finding${count === 1 ? "" : "s"}.`, "", ...saved]
+        : []),
     ].join("\n"),
   });
 
@@ -172,13 +197,22 @@ export function summariseReview(raw: string, brief: ReviewBrief, computedTier: R
   let text: string;
   try {
     text = replyText(raw);
-  } catch (e) {
-    return fail([(e as Error).message]);
+  } catch {
+    return fail(["the reviewer run ended in an error, so there is no reply to read"]);
   }
-  const parsed = parseReviewerOutput(text, brief);
+  const parsed = checkReviewerOutput(text, brief);
+  if (o.repairOf !== undefined) {
+    // Already accepted as text when it was first read. The count on the PR is the first reply's: the review's own.
+    const first = replyText(o.repairOf);
+    const before = checkReviewerOutput(first, brief);
+    const wrong = parsed.ok ? checkRepair(first, parsed.value) : parsed.public_errors;
+    if (wrong.length) {
+      const errors = [...(before.ok ? [] : before.public_errors), ...wrong.map((e) => `after one repair: ${e}`)];
+      return fail(errors, { reply: text }, countFindings(first));
+    }
+  }
   if (!parsed.ok) {
-    const echo = text.length > MAX_ECHO ? `${text.slice(0, MAX_ECHO)}…` : text;
-    return fail([...parsed.errors, `reply starts: ${JSON.stringify(echo)}`]);
+    return fail(parsed.public_errors, { reply: text, ...(parsed.kind === "format" ? { repair: parsed.errors } : {}) }, countFindings(text));
   }
 
   const f = parsed.value;
@@ -202,6 +236,9 @@ export function summariseReview(raw: string, brief: ReviewBrief, computedTier: R
     "",
     `${verdict} ${counts}.`,
   ];
+  if (o.repairOf !== undefined) {
+    lines.push("", "The reviewer's first reply didn't match the contract. This is the same review, corrected once by the reviewer.", ...(saved.length ? [saved[0]!] : []));
+  }
   if (needsHuman) lines.push("", "**High risk:** the agent review is done; the human owner must review this PR before merge.");
   if (sorted.length) {
     lines.push("", "| Severity | Where | Category | Finding |", "|---|---|---|---|");

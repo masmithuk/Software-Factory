@@ -44,12 +44,23 @@
     },
     "cost_usd": { "type": "number", "minimum": 0 },
     "outcome": {
-      "description": "usage_unknown: the run happened but its token usage could not be read (tokens are 0; #52). paused: the run stopped on a limit (#138). With model `none`, paused and resumed mark an event, not a run.",
-      "enum": ["ok", "failed", "cap-hit", "escalated", "aborted", "usage_unknown", "paused", "resumed"]
+      "description": "usage_unknown: the run happened but its token usage could not be read (tokens are 0; #52). paused: the run stopped on a limit (#138). stopped: a run was asked for but refused before any model call (#164). With model `none`, paused, resumed and stopped mark an event, not a run.",
+      "enum": ["ok", "failed", "cap-hit", "escalated", "aborted", "usage_unknown", "paused", "resumed", "stopped"]
     },
     "pause_cause": {
       "description": "Which limit, for paused and resumed (#138).",
       "enum": ["rate-limit", "usage-limit", "budget", "credit"]
-    }
+    },
+    "reason": {
+      "description": "Why a run failed or was stopped (#164). A fixed list, never the error's own text.",
+      "enum": ["cap-hit", "usage-unreadable", "too-large", "token-missing", "token-rejected", "usage-limit", "credit", "api-busy", "timed-out", "reply-unreadable", "unknown"]
+    },
+    "http_status": { "description": "The API's status code, if the failed run gave one (#164).", "type": "integer", "minimum": 100, "maximum": 599 }
+  },
+  "if": { "type": "object", "required": ["outcome"], "properties": { "outcome": { "const": "stopped" } } },
+  "then": {
+    "type": "object",
+    "required": ["reason"],
+    "properties": { "reason": { "type": "string" }, "tokens": { "type": "object", "properties": { "input": { "const": 0 }, "output": { "const": 0 }, "cache_read": { "const": 0 }, "cache_write": { "const": 0 } } } }
   }
 }

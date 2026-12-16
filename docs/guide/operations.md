@@ -13,6 +13,7 @@ Commands that use `$FACTORY` and `$APP` need those set as in [step 2 of setup](g
 | Your Claude Code sessions | Yes |
 | Each push to a high-tier PR | Yes: one review, once the checks are green |
 | Each `factory:review` label | Yes: one review |
+| A review whose reply is in the wrong format | Yes: one short extra call to correct it, if the cap allows |
 | Releasing the factory | Yes: a full live eval |
 
 On a Pro or Max plan this comes out of your plan's allowance, not a separate bill. CI reviews use the allowance of whoever made the token.
@@ -22,7 +23,7 @@ On a Pro or Max plan this comes out of your plan's allowance, not a separate bil
 | Where | What's counted | What happens at the cap |
 |---|---|---|
 | Your machine | Sessions, towards the ticket you chose with [`work-item set`](using-the-factory.md#2-build-it), from a log in your home folder. With no ticket, they share one total, shown as `#0` | Claude can't start or resume subagents, or run skills. **Your main session isn't stopped**, so keep an eye on it |
-| CI | Reviews, from comments the factory leaves on the ticket the PR is [linked to](using-the-factory.md#3-open-a-pr), or on the PR if it isn't linked. Don't edit or delete them | The review doesn't run, and the PR comment says why |
+| CI | Reviews, from comments the factory leaves on the ticket the PR is [linked to](using-the-factory.md#3-open-a-pr), or on the PR if it isn't linked. Don't edit or delete them | The review doesn't run. The PR comment shows the tokens used and the cap |
 
 **To spend less:** keep tickets small, use a fresh session for each one, get the checks green before asking for a review, and batch your fixes into one push before asking again. A PR whose review prompt is over 300,000 bytes isn't reviewed at all: split it.
 
@@ -85,6 +86,8 @@ The log is on your machine only, one for each clone, at `~/.software-factory/pro
 
 It holds ids and numbers, never what you or Claude wrote. An `outcome` of `usage_unknown` means a run happened but its tokens couldn't be read, so the real total is higher. `paused` means it [ran out of tokens](#when-tokens-run-out), and `pause_cause` says which limit.
 
+CI's records, in comments on the ticket, look the same. There, a run that failed has a `reason`, and an `http_status` if the API gave one. `stopped` means a review was asked for but refused before it used any tokens. It adds nothing to the cap, and the digest doesn't count it as a run.
+
 Where does one ticket stand against its cap?
 
 ```sh
@@ -139,17 +142,23 @@ The type `unresolved-read-path` isn't about data. The guard couldn't tell which 
 
 ### Agent review
 
+When a review fails or is stopped, the PR comment gives the reason, the tokens this run used, the ticket's total and its cap. It never quotes an error or the model's reply, because neither can be trusted in public.
+
 | You see | Fix |
 |---|---|
 | `Add the CLAUDE_CODE_OAUTH_TOKEN repo secret` | Run `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` |
 | `agent-review` is skipped on a high-tier PR, or after you added the label | The checks were red, or the PR is from a fork. Forks never get the secret, so a person must review those. Adding any other label also shows a skipped `agent-review`: look at the earlier run |
 | **Factory review: not run**, too large | Split the PR |
 | **Factory review: not run**, cost cap | See [Costs and caps](#costs-and-caps) |
+| **Factory review: not run**, usage records could not be read | One of the factory's comments on the ticket was edited or damaged. The log names it. See `factory comment … was edited by …` below |
+| **Factory review: failed**, token was rejected | Run `claude setup-token` again and replace the secret |
+| **Factory review: failed**, took too long | Split the PR, or raise `REVIEW_TIMEOUT` in `factory.yml`. Keep it at least 10 minutes under the job's `timeout-minutes` |
+| **Factory review: failed**, not one the factory recognises | Look at the log of **Run the reviewer**. The HTTP status, if there is one, is in the comment |
 | **Factory review: paused** | See [When tokens run out](#when-tokens-run-out) |
 | The comment on a paused ticket says the run could not be started again | Add `factory:review` to the PR |
 | **Factory review: not run**, cannot tell which ticket | The description and the link disagree: correct one. To change the link, delete the factory's comment on the PR and [link it again](using-the-factory.md#3-open-a-pr) |
 | `factory comment … was edited by …` | Someone changed one of the factory's records, so it isn't trusted. Look at the comment's edit history. If the change was harmless, delete the comment, knowing what it held is lost |
-| **Factory review: could not be read** | The reply didn't make sense, so it was thrown away. Add the label again |
+| **Factory review: could not be read** | The reply broke the contract, and one attempt to correct it didn't help or wasn't allowed. The comment lists what was wrong. The full reply is in the run's `rejected-reply` file, so you can still read its findings. Add the label again for a new review |
 | `Review not recorded on the work item` or "no stored state" in the log | Expected for now. The review itself still counts |
 
 ### On your machine

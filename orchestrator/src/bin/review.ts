@@ -3,9 +3,14 @@
 //     Computes the risk tier from `git diff <base>...HEAD` and the repo's .factory/config.yml, then writes
 //     <dir>/prompt.md (author-blind reviewer prompt), <dir>/system.md (reviewer agent instructions) and
 //     <dir>/brief.json. Prints the risk result JSON. For a PR, the work item comes from `pr-link show` (#163).
-//   review parse --brief <dir>/brief.json --reply <reply.json> [--markdown <out.md>]
+//   review parse --brief <dir>/brief.json --reply <reply.json> [--markdown <out.md>] [--rejected-dir <dir>]
+//                [--repair-of <reply.json>] [--saved-at <text>]
 //     Checks the reviewer's reply (Claude Code `--output-format json`, or raw JSON) against the contract and
 //     the brief, writes the PR comment markdown, prints the reviewer-findings JSON.
+//     --rejected-dir: a rejected reply is kept there in full (reply.txt). If only its format was wrong, the prompt
+//     for one repair is written next to it (repair-prompt.md, repair-system.md) (#164).
+//     --repair-of: <reply> is the repair of this first reply, and must say what it said (kept as repair-reply.txt if
+//     not). --saved-at: where the PR comment says that rejected replies are.
 //   review record --brief <dir>/brief.json --findings <findings.json> [--store file|issue] [--state-dir <dir>]
 //                 [--repo <owner/name>] [--factory-logins a,b] [--config <f>] [repoRoot]
 //     Applies the review to the stored work item (#98): `review_done` through the gate, saved back to the
@@ -29,6 +34,7 @@ import {
   recordCiReview,
   summariseReview,
 } from "../ci-review.js";
+import { REPAIR_SYSTEM, repairPrompt } from "../review-repair.js";
 import { loadConfig, loadConfigFile, type FactoryConfig } from "../config.js";
 import type { RiskResult, RiskTier, WorkItemId } from "../contracts.js";
 import { refuseFileStoreInCi, selectStateStore } from "../issue-state.js";
@@ -37,7 +43,7 @@ import type { ReviewBrief } from "../review.js";
 
 const HELP = [
   "usage: review prompt --base <ref> --work-item '#n' --out <dir> [--config <f>] [repoRoot]",
-  "       review parse --brief <brief.json> --reply <reply.json> [--markdown <out.md>]",
+  "       review parse --brief <brief.json> --reply <reply.json> [--markdown <out.md>] [--rejected-dir <dir>] [--repair-of <reply.json>] [--saved-at <text>]",
   "       review record --brief <brief.json> --findings <findings.json> [--store file|issue] [--state-dir <dir>] [--repo <owner/name>] [--factory-logins a,b] [--config <f>] [repoRoot]",
 ].join("\n");
 
@@ -107,10 +113,23 @@ function parse(values: Record<string, string | undefined>): number {
     brief: ReviewBrief;
     risk: { tier: RiskTier };
   };
-  const outcome = summariseReview(readFileSync(resolve(values.reply), "utf8"), saved.brief, saved.risk.tier);
+  const outcome = summariseReview(readFileSync(resolve(values.reply), "utf8"), saved.brief, saved.risk.tier, {
+    ...(values["repair-of"] ? { repairOf: readFileSync(resolve(values["repair-of"]), "utf8") } : {}),
+    ...(values["saved-at"] ? { savedAt: values["saved-at"] } : {}),
+  });
   if (values.markdown) writeFileSync(resolve(values.markdown), outcome.markdown);
   if (!outcome.ok) {
     process.stderr.write(`${outcome.errors.join("\n")}\n`);
+    if (values["rejected-dir"] && outcome.rejected) {
+      const { reply, repair } = outcome.rejected;
+      const dir = resolve(values["rejected-dir"]);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, values["repair-of"] ? "repair-reply.txt" : "reply.txt"), reply);
+      if (repair) {
+        writeFileSync(join(dir, "repair-prompt.md"), repairPrompt(reply, repair, saved.brief));
+        writeFileSync(join(dir, "repair-system.md"), REPAIR_SYSTEM);
+      }
+    }
     return 2;
   }
   process.stdout.write(`${JSON.stringify(outcome.findings, null, 2)}\n`);
@@ -151,6 +170,9 @@ try {
       brief: { type: "string" },
       reply: { type: "string" },
       markdown: { type: "string" },
+      "rejected-dir": { type: "string" },
+      "repair-of": { type: "string" },
+      "saved-at": { type: "string" },
       findings: { type: "string" },
       store: { type: "string" },
       "state-dir": { type: "string" },

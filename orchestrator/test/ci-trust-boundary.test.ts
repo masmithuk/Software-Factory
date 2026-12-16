@@ -605,8 +605,8 @@ describe("#114: the review job never reads .factory/config.yml from the PR head"
     it(`${label}: review.js prompt / record and usage.js check all get --config`, () => {
       const wf = loadWorkflow(file);
       const runs = wf.jobs.review!.steps.map((s) => s.run ?? "").join("\n");
-      const calls = runs.replace(/\\\n\s*/g, " ").split("\n").filter((l) => /(review\.js" (prompt|record)|usage\.js" check)/.test(l));
-      expect(calls).toHaveLength(3);
+      const calls = runs.replace(/\\\n\s*/g, " ").split("\n").filter((l) => /(review\.js" (prompt|record)|usage\.js" check|review-failure\.js" --)/.test(l));
+      expect(calls).toHaveLength(5); // prompt, record, the cap check before each of the two model calls, the failure report (#164)
       for (const c of calls) expect(c, c).toMatch(/--config "\$RUNNER_TEMP\/repo-config\.yml"/);
       expect(JSON.stringify(wf.jobs.review!.needs)).toContain("gate-inputs");
     });

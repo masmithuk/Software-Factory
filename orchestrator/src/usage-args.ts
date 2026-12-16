@@ -10,7 +10,7 @@ export const USAGE_RECORD_HELP =
 const ISSUE_STORE_HELP = "--store issue --repo <owner/name> [--factory-logins a,b]";
 export const USAGE_CHECK_HELP = `usage: usage check --task '#<n>' [--config <file>] [${ISSUE_STORE_HELP}] [repoRoot]`;
 export const USAGE_RECORD_REPLY_HELP =
-  `usage: usage record-reply --task '#<n>' --stage <stage> --model <model> --reply <reply.json> [--limit <limit.json>] ${ISSUE_STORE_HELP}`;
+  `usage: usage record-reply --task '#<n>' --stage <stage> --model <model> --reply <reply.json> [--limit <limit.json>] [--failure <failure.json>] [--name <id>] ${ISSUE_STORE_HELP}`;
 
 /** Where usage records live: `file` (default) is the repo's log, `issue` the work item's issue (#132). */
 export interface UsageStoreArgs {
@@ -55,7 +55,7 @@ export function parseCheckArgs(argv: readonly string[]): ParsedCheck {
 }
 
 export type ParsedRecordReply =
-  | ({ ok: true; run: Pick<UsageEntry, "work_item" | "stage" | "model">; reply: string; /** What `pause run` wrote, if the run stopped on a limit (#138). */ limit?: string } & UsageStoreArgs)
+  | ({ ok: true; run: Pick<UsageEntry, "work_item" | "stage" | "task" | "model">; reply: string; /** What `pause run` wrote, if the run stopped on a limit (#138). */ limit?: string; /** Why it failed, if it did (#164). */ failure?: string } & UsageStoreArgs)
   | { ok: false; error: string };
 
 /** Parse `record-reply` arguments: the run to record and the file holding the agent's JSON reply (#132). */
@@ -64,7 +64,7 @@ export function parseRecordReplyArgs(argv: readonly string[]): ParsedRecordReply
   try {
     ({ values } = parseArgs({
       args: [...argv],
-      options: { task: { type: "string" }, stage: { type: "string" }, model: { type: "string" }, reply: { type: "string" }, limit: { type: "string" }, ...STORE_OPTIONS },
+      options: { task: { type: "string" }, stage: { type: "string" }, model: { type: "string" }, reply: { type: "string" }, limit: { type: "string" }, failure: { type: "string" }, name: { type: "string" }, ...STORE_OPTIONS },
     }));
   } catch (err) {
     return { ok: false, error: (err as Error).message };
@@ -73,7 +73,7 @@ export function parseRecordReplyArgs(argv: readonly string[]): ParsedRecordReply
   if (!task || !/^#[0-9]+$/.test(task)) return { ok: false, error: "--task must be a work-item id like '#71'" };
   if (!stage || !model || !reply) return { ok: false, error: "record-reply needs --stage, --model and --reply" };
   if (values.store !== "issue") return { ok: false, error: "record-reply only writes to --store issue" };
-  return { ok: true, run: { work_item: task as WorkItemId, stage: stage as UsageEntry["stage"], model }, reply, ...(values.limit ? { limit: values.limit } : {}), ...storeArgs(values) };
+  return { ok: true, run: { work_item: task as WorkItemId, stage: stage as UsageEntry["stage"], task: values.name ?? stage, model }, reply, ...(values.failure ? { failure: values.failure } : {}), ...(values.limit ? { limit: values.limit } : {}), ...storeArgs(values) };
 }
 
 export type ParsedRecord =

@@ -258,6 +258,7 @@ Context:
 
 Policing:
 - Each run appends to the clone's usage log, in the user's home folder where agents can't write ([ADR 0016](decisions/0016-guards-deny-by-default.md)) (stage, task, model, tokens, outcome). In CI each run is recorded as a factory comment on the work item's issue instead, and the cap counts those (ADR 0015).
+- A CI review that fails or is stopped records its reason, from a fixed list. One stopped before any model call is recorded with 0 tokens and isn't counted as a run (#164).
 - Hitting the per-task cap blocks and escalates rather than continuing.
 - Hitting an outside limit or the monthly budget pauses, with the reason and options on the ticket (ADR 0017). Never a more expensive model to get round it.
 - Weekly digest reports cost per merged PR, fix rounds per PR, aborted runs.
